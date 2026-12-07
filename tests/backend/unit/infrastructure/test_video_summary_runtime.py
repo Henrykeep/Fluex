@@ -43,3 +43,24 @@ def test_build_video_summary_runtime_forwards_summary_temperature(tmp_path: Path
     runtime = build_video_summary_runtime(settings)
 
     assert runtime.summarizer._summary_temperature == 0.35
+
+
+def test_build_video_summary_runtime_selects_deepgram(tmp_path: Path) -> None:
+    settings = load_settings(Path("config/settings.toml.example"), tmp_path)
+    settings = replace(
+        settings,
+        asr=replace(
+            settings.asr,
+            provider="deepgram",
+            language="auto",
+            deepgram=replace(settings.asr.deepgram, model="nova-3", base_url="https://api.deepgram.com", api_key="key"),
+        ),
+        openai=replace(settings.openai, provider="openai", model="test", base_url="http://127.0.0.1:1", api_key="test"),
+        generation=replace(settings.generation, summary_chunk_concurrency=1),
+    )
+
+    runtime = build_video_summary_runtime(settings)
+
+    assert runtime.transcriber.cache_identity == "deepgram:nova-3:https://api.deepgram.com:auto"
+    assert runtime.asr.provider == "deepgram"
+    assert runtime.asr.device == "cloud"

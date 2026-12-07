@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 import httpx
 from backend.video_summary.infrastructure.runtime_capabilities import RuntimeCapabilities
-from dashscope.api_entities.dashscope_response import DashScopeAPIResponse
 from unittest.mock import patch
 
 from tests import _path_setup  # noqa: F401
@@ -583,6 +582,8 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
                         )
 
     def test_asr_settings_test_uses_dashscope_upload_certificate(self) -> None:
+        from dashscope.api_entities.dashscope_response import DashScopeAPIResponse
+
         with tempfile.TemporaryDirectory() as temp_dir:
             root_dir = Path(temp_dir)
             (root_dir / "config").mkdir(parents=True, exist_ok=True)
@@ -648,6 +649,143 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
                     asr_base_url="https://dashscope.aliyuncs.com",
                     asr_api_key=None,
                 )
+
+    def test_deepgram_settings_persist_independently_and_isolate_api_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "DASHSCOPE_API_KEY=dashscope-key\nDEEPGRAM_API_KEY=old-deepgram-key\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded=set()),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                asr_provider="deepgram",
+                asr_cloud_model="nova-3",
+                asr_base_url="https://api.deepgram.com",
+                asr_api_key="new-deepgram-key",
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            rendered = config_path.read_text(encoding="utf-8")
+            dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+            self.assertEqual((updated.asr_provider, updated.asr_cloud_model, updated.asr_base_url), ("deepgram", "nova-3", "https://api.deepgram.com"))
+            self.assertTrue(updated.has_asr_api_key)
+            self.assertIn("[asr.deepgram]", rendered)
+            self.assertIn('model = "nova-3"', rendered)
+            self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
+            self.assertIn("DEEPGRAM_API_KEY=new-deepgram-key", dotenv)
+
+    def test_deepgram_connection_test_uses_auth_grant_without_persisting(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "DASHSCOPE_API_KEY=dashscope-key\nDEEPGRAM_API_KEY=deepgram-key\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            calls = []
+
+            def fake_post(url, **kwargs):
+                calls.append((url, kwargs))
+                return httpx.Response(200, json={"access_token": "temporary-token", "expires_in": 86400})
+
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            with patch(
+                "backend.video_summary.infrastructure.config.settings_service.httpx.post",
+                side_effect=fake_post,
+            ):
+                message = service.test_asr_settings(
+                    asr_provider="deepgram",
+                    asr_cloud_model="nova-3",
+                    asr_base_url="https://api.deepgram.com",
+                    asr_api_key=None,
+                )
+
+            url, kwargs = calls[0]
+            self.assertEqual(message, "Deepgram ASR 连接正常。")
+            self.assertEqual(url, "https://api.deepgram.com/v1/auth/grant")
+            self.assertEqual(kwargs["headers"], {"Authorization": "Token deepgram-key"})
+            self.assertEqual(kwargs["json"], {})
+            self.assertEqual(config_path.read_text(encoding="utf-8"), _sample_settings_toml())
+            self.assertNotIn("temporary-token", (root_dir / ".env").read_text(encoding="utf-8"))
+
+    def test_deepgram_connection_test_explains_invalid_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("DEEPGRAM_API_KEY=deepgram-key\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            with patch(
+                "backend.video_summary.infrastructure.config.settings_service.httpx.post",
+                return_value=httpx.Response(401),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Deepgram API Key 无效"):
+                    service.test_asr_settings(
+                        asr_provider="deepgram",
+                        asr_cloud_model="nova-3",
+                        asr_base_url="https://api.deepgram.com",
+                        asr_api_key=None,
+                    )
+
+    def test_provider_settings_save_preserves_deepgram_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / ".env").write_text(
+                "OPENAI_API_KEY=openai-key\nDASHSCOPE_API_KEY=dashscope-key\nDEEPGRAM_API_KEY=deepgram-key\n",
+                encoding="utf-8",
+            )
+            service = SettingsService(
+                root_dir=root_dir,
+                config_path=root_dir / "config" / "settings.toml",
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            service._save_provider_settings(
+                llm_provider="openai",
+                openai_base_url="https://example.com/v1",
+                openai_model="test-model",
+                openai_api_key="openai-key",
+                hf_endpoint="https://hf-mirror.com",
+            )
+
+            dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+            self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
+            self.assertIn("DEEPGRAM_API_KEY=deepgram-key", dotenv)
 
 
 class FakeFasterWhisperModelManager:

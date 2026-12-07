@@ -181,7 +181,7 @@ embedding_device = "cpu"
 
 ## 不想配置本地 ASR
 
-如果本地模型下载、显卡环境或编译 `whisper.cpp` 的操作较麻烦，推荐使用阿里云百炼的云端 ASR。它不需要下载本地转写模型，也不依赖本机 GPU
+如果本地模型下载、显卡环境或编译 `whisper.cpp` 的操作较麻烦，推荐使用阿里云百炼或 Deepgram 的云端 ASR。它们不需要下载本地转写模型，也不依赖本机 GPU
 
 在百炼控制台创建 API Key 后，将它写入项目根目录的 `.env`：
 
@@ -201,6 +201,23 @@ model = "paraformer-v2"
 ```
 
 保存后重新启动应用即可。LLM 的 `OPENAI_*` 配置仍然必需，云端 ASR 只负责生成视频转写文本。
+
+选择 Deepgram 时使用独立配置与密钥：
+
+```toml
+[asr]
+provider = "deepgram"
+
+[asr.deepgram]
+base_url = "https://api.deepgram.com"
+model = "nova-3"
+```
+
+```dotenv
+DEEPGRAM_API_KEY=你的_Deepgram_API_Key
+```
+
+2C4G 服务器可以只配置云端 ASR 来完成转写，但 ffmpeg、LLM 服务和其他运行前提不变。
 
 ## whisper.cpp 模型
 

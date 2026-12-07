@@ -1,6 +1,6 @@
 # 语音转写设置。
 [asr]
-# 转写引擎。支持 "faster_whisper"、"whisper_cpp"、"aliyun_bailian"。
+# 转写引擎。支持 "faster_whisper"、"whisper_cpp"、"aliyun_bailian"、"deepgram"。
 provider = "faster_whisper"
 # 转写语言。"auto" 自动识别；也可强制指定 "zh" 或 "en"。
 language = "auto"
@@ -30,6 +30,10 @@ model = "large-v3-turbo-q5_0"
 [asr.aliyun_bailian]
 base_url = "https://dashscope.aliyuncs.com"
 model = "paraformer-v2"
+
+[asr.deepgram]
+base_url = "https://api.deepgram.com"
+model = "nova-3"
 
 # 前端工作区显示设置。
 [workspace_ui]

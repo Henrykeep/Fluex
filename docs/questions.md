@@ -69,4 +69,4 @@ model = "large-v3-turbo-q5_0"
 
 还需要在设置页下载与该引擎匹配的 GGML 模型。`whisper_cpp` 与 `faster_whisper` 的模型格式不能互用。保存配置后重启应用。
 
-如果不准备使用 whisper.cpp，可以在设置中将转写引擎切换为 `faster_whisper` 或 `aliyun_bailian`。
+如果不准备使用 whisper.cpp，可以在设置中将转写引擎切换为 `faster_whisper`、`aliyun_bailian` 或 `deepgram`。

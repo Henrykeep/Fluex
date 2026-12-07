@@ -31,7 +31,7 @@ from backend.core.preferences import VALID_ANSWER_DETAIL_LEVELS, VALID_AUTO_GENE
 
 
 VALID_DEVICES = {"auto", "cpu", "gpu"}
-VALID_ASR_PROVIDERS = {"faster_whisper", "whisper_cpp", "aliyun_bailian"}
+VALID_ASR_PROVIDERS = {"faster_whisper", "whisper_cpp", "aliyun_bailian", "deepgram"}
 VALID_THEMES = {"light", "dark", "system"}
 VALID_TRANSCRIPTION_MODES = {"fast", "balanced", "accurate"}
 VALID_PLANNER_TRANSPORTS = {"structured", "stream_buffered"}
@@ -157,6 +157,8 @@ DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
 DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS = 10
 DEFAULT_ASR_ALIYUN_BAILIAN_BASE_URL = "https://dashscope.aliyuncs.com"
 DEFAULT_ASR_ALIYUN_BAILIAN_MODEL = "paraformer-v2"
+DEFAULT_ASR_DEEPGRAM_BASE_URL = "https://api.deepgram.com"
+DEFAULT_ASR_DEEPGRAM_MODEL = "nova-3"
 DEFAULT_CHAOXING_REQUEST_DELAY_SECONDS = 0.2
 DEFAULT_CHAOXING_INIT_COURSE_DELAY_SECONDS = 0.3
 DEFAULT_BILIBILI_REQUEST_DELAY_SECONDS = 0.3
@@ -199,6 +201,13 @@ class AliyunBailianAsrSettings:
 
 
 @dataclass(frozen=True)
+class DeepgramAsrSettings:
+    base_url: str
+    model: str
+    api_key: str
+
+
+@dataclass(frozen=True)
 class WhisperCppSettings:
     """whisper.cpp 外部命令行 provider 的配置。"""
 
@@ -225,6 +234,7 @@ class AsrSettings:
     faster_whisper: FasterWhisperSettings
     whisper_cpp: WhisperCppSettings
     aliyun_bailian: AliyunBailianAsrSettings
+    deepgram: DeepgramAsrSettings
 
 
 @dataclass(frozen=True)
@@ -513,6 +523,19 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
         ),
         api_key=env_values.dashscope_api_key,
     )
+    deepgram_payload = asr_payload.get("deepgram", {})
+    deepgram_settings = DeepgramAsrSettings(
+        base_url=_normalize_http_base_url(
+            deepgram_payload.get("base_url"),
+            default=DEFAULT_ASR_DEEPGRAM_BASE_URL,
+            field_name="asr.deepgram.base_url",
+        ),
+        model=_normalize_string(
+            deepgram_payload.get("model"),
+            default=DEFAULT_ASR_DEEPGRAM_MODEL,
+        ),
+        api_key=env_values.deepgram_api_key,
+    )
 
     asr_settings = AsrSettings(
         provider=provider,
@@ -521,6 +544,7 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
         faster_whisper=faster_settings,
         whisper_cpp=whisper_cpp_settings,
         aliyun_bailian=aliyun_settings,
+        deepgram=deepgram_settings,
     )
 
     openai_settings = OpenAISettings(
@@ -857,6 +881,29 @@ def replace_aliyun_bailian_asr_settings(
                 ),
                 model=_normalize_string(model, default=DEFAULT_ASR_ALIYUN_BAILIAN_MODEL),
                 api_key=settings.asr.aliyun_bailian.api_key,
+            ),
+        ),
+    )
+
+
+def replace_deepgram_asr_settings(
+    settings: AppSettings,
+    *,
+    base_url: str,
+    model: str,
+) -> AppSettings:
+    return replace(
+        settings,
+        asr=replace(
+            settings.asr,
+            deepgram=DeepgramAsrSettings(
+                base_url=_normalize_http_base_url(
+                    base_url,
+                    default=DEFAULT_ASR_DEEPGRAM_BASE_URL,
+                    field_name="asr.deepgram.base_url",
+                ),
+                model=_normalize_string(model, default=DEFAULT_ASR_DEEPGRAM_MODEL),
+                api_key=settings.asr.deepgram.api_key,
             ),
         ),
     )
@@ -1311,6 +1358,10 @@ def _render_settings_toml(settings: AppSettings) -> str:
         f'base_url = "{settings.asr.aliyun_bailian.base_url}"',
         f'model = "{settings.asr.aliyun_bailian.model}"',
         "",
+        "[asr.deepgram]",
+        f'base_url = "{settings.asr.deepgram.base_url}"',
+        f'model = "{settings.asr.deepgram.model}"',
+        "",
         "[workspace_ui]",
         f'theme = "{settings.workspace_ui.theme}"',
         f"show_takeaways = {_toml_bool(settings.workspace_ui.show_takeaways)}",
@@ -1552,6 +1603,7 @@ class EnvSettings:
     api_key: str
     hf_endpoint: str = ""
     dashscope_api_key: str = ""
+    deepgram_api_key: str = ""
 
 
 def load_env_settings(root_dir: Path) -> EnvSettings:
@@ -1564,6 +1616,7 @@ def load_env_settings(root_dir: Path) -> EnvSettings:
         api_key=values.get("OPENAI_API_KEY", "").strip(),
         hf_endpoint=values.get("HF_ENDPOINT", "").strip(),
         dashscope_api_key=values.get("DASHSCOPE_API_KEY", "").strip(),
+        deepgram_api_key=values.get("DEEPGRAM_API_KEY", "").strip(),
     )
 
 
@@ -1578,6 +1631,7 @@ def save_env_settings(root_dir: Path, settings: EnvSettings) -> None:
         "OPENAI_API_KEY": settings.api_key,
         "HF_ENDPOINT": settings.hf_endpoint.strip(),
         "DASHSCOPE_API_KEY": settings.dashscope_api_key.strip(),
+        "DEEPGRAM_API_KEY": settings.deepgram_api_key.strip(),
     }
     next_lines: list[str] = []
     seen_keys: set[str] = set()

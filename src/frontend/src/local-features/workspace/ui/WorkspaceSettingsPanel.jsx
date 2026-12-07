@@ -94,7 +94,7 @@ export function WorkspaceSettingsPanel({
     ? (showApiKeyValue ? draftApiKey : ui.openaiApiKeyMasked || "待保存的新密钥")
     : ui.openaiApiKeyMasked;
   const apiKeyStatus = draftApiKey || ui.openaiApiKeyMasked;
-  const currentAsrProvider = ["faster_whisper", "whisper_cpp", "aliyun_bailian"].includes(ui.asrProvider)
+  const currentAsrProvider = ["faster_whisper", "whisper_cpp", "aliyun_bailian", "deepgram"].includes(ui.asrProvider)
     ? ui.asrProvider
     : "faster_whisper";
   const asrCloudModel = ui.asrCloudModel || "paraformer-v2";
@@ -799,7 +799,7 @@ export function WorkspaceSettingsPanel({
                   description={
                     !fasterWhisperAvailable && currentAsrProvider === "faster_whisper"
                       ? `${unavailableReason} 推荐改用阿里云百炼云端转写。`
-                      : currentAsrProvider === "aliyun_bailian"
+                      : currentAsrProvider === "aliyun_bailian" || currentAsrProvider === "deepgram"
                         ? "云端极速转写，无需依赖本地显卡或下载模型，开箱即用。"
                         : currentAsrProvider === "whisper_cpp"
                           ? "适用于 Mac (Metal)、AMD 显卡或纯 CPU 环境的本地引擎，跨平台兼容性好且资源占用低。"
@@ -817,12 +817,13 @@ export function WorkspaceSettingsPanel({
                       },
                       { id: "whisper_cpp", label: "本地 whisper.cpp" },
                       { id: "aliyun_bailian", label: "阿里云百炼" },
+                      { id: "deepgram", label: "Deepgram" },
                     ]}
                     onChange={(nextValue) => onChangeSetting("asrProvider", nextValue)}
                   />
                 </WorkspaceSettingRow>
 
-                {currentAsrProvider !== "aliyun_bailian" && (
+                {currentAsrProvider !== "aliyun_bailian" && currentAsrProvider !== "deepgram" && (
                   <>
                     {currentAsrProvider === "faster_whisper" && (
                       <WorkspaceSettingRow
@@ -985,9 +986,9 @@ export function WorkspaceSettingsPanel({
                   </>
                 )}
 
-                {currentAsrProvider === "aliyun_bailian" && (
+                {["aliyun_bailian", "deepgram"].includes(currentAsrProvider) && (
                   <WorkspaceSettingRow
-                    title="阿里云百炼 ASR"
+                    title={currentAsrProvider === "deepgram" ? "Deepgram ASR" : "阿里云百炼 ASR"}
                     description="云端转写配置。API Key 只保存到本机 .env，不写入 settings.toml。"
                     contentClassName="2xl:flex-1"
                   >
@@ -997,9 +998,9 @@ export function WorkspaceSettingsPanel({
                           <span className="text-xs font-bold text-subtle">模型</span>
                           <WorkspaceSelect
                             value={asrCloudModel}
-                            options={[
-                              { id: "paraformer-v2", label: "paraformer-v2" },
-                            ]}
+                            options={currentAsrProvider === "deepgram"
+                              ? [{ id: "nova-3", label: "nova-3" }]
+                              : [{ id: "paraformer-v2", label: "paraformer-v2" }]}
                             onChange={(nextValue) => onChangeSetting("asrCloudModel", nextValue)}
                             className="w-full"
                           />
@@ -1016,7 +1017,7 @@ export function WorkspaceSettingsPanel({
                                 onSaveAsrSettings?.();
                               }
                             }}
-                            placeholder="https://dashscope.aliyuncs.com"
+                            placeholder={currentAsrProvider === "deepgram" ? "https://api.deepgram.com" : "https://dashscope.aliyuncs.com"}
                             className="w-full"
                           />
                         </label>
@@ -1033,7 +1034,7 @@ export function WorkspaceSettingsPanel({
                                   onSaveAsrSettings?.();
                                 }
                               }}
-                              placeholder={ui.hasAsrApiKey ? "已保存" : "填写 DASHSCOPE_API_KEY"}
+                              placeholder={ui.hasAsrApiKey ? "已保存" : currentAsrProvider === "deepgram" ? "填写 DEEPGRAM_API_KEY" : "填写 DASHSCOPE_API_KEY"}
                               className="w-full"
                               type={showAsrApiKeyValue ? "text" : "password"}
                             />

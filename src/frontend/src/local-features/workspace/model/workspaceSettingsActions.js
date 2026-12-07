@@ -15,6 +15,16 @@ const DEBOUNCED_WORKSPACE_SETTING_KEYS = new Set([
   "ragMaxHits",
 ]);
 const ASR_MODEL_RELOAD_KEYS = new Set(["asrProvider", "asrModelQuality", "transcriptionMode"]);
+const ASR_PROVIDER_DEFAULTS = {
+  aliyun_bailian: {
+    asrCloudModel: "paraformer-v2",
+    asrBaseUrl: "https://dashscope.aliyuncs.com",
+  },
+  deepgram: {
+    asrCloudModel: "nova-3",
+    asrBaseUrl: "https://api.deepgram.com",
+  },
+};
 const SETTINGS_SAVE_DEBOUNCE_MS = 450;
 const DOWNLOAD_FAILURE_VISIBLE_MS = 4000;
 const HUGGINGFACE_OFFICIAL_ENDPOINT = "https://huggingface.co";
@@ -35,9 +45,42 @@ function isCancelledDownloadStatus(payload) {
 }
 
 function canLoadLocalAsrModels(provider, runtimeCapabilities) {
-  return provider !== "aliyun_bailian" && (
+  return provider !== "aliyun_bailian" && provider !== "deepgram" && (
     provider !== "faster_whisper" || runtimeCapabilities?.fasterWhisperAvailable !== false
   );
+}
+
+async function switchCloudAsrProvider({ state, dispatch, updateWorkspaceSettings }, value) {
+  if (pendingSettingsSaveTimer != null) {
+    window.clearTimeout(pendingSettingsSaveTimer);
+    pendingSettingsSaveTimer = null;
+  }
+  const defaults = ASR_PROVIDER_DEFAULTS[value];
+  const nextUi = normalizeUiSettings({
+    ...state.ui,
+    asrProvider: value,
+    ...defaults,
+    asrApiKey: "",
+    hasAsrApiKey: false,
+    asrApiKeyMasked: "",
+  });
+  dispatch({ type: "workspace_settings_loaded", settings: nextUi });
+  try {
+    const savedSettings = await updateWorkspaceSettings(nextUi);
+    dispatch({
+      type: "workspace_settings_loaded",
+      settings: {
+        ...nextUi,
+        ...savedSettings,
+        asrApiKey: "",
+      },
+    });
+  } catch (error) {
+    dispatch({
+      type: "load_failed",
+      message: error instanceof Error ? error.message : "ASR 设置保存失败",
+    });
+  }
 }
 
 function scheduleFailureClear(dispatch, action) {
@@ -91,6 +134,10 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     if (key === "asrProvider" && value === "faster_whisper" && state.ui.runtimeCapabilities?.fasterWhisperAvailable === false) {
       dispatch({ type: "load_failed", message: state.ui.runtimeCapabilities.unavailableReason });
       return;
+    }
+    const nextProvider = key === "asrProvider" ? value : state.ui.asrProvider;
+    if (key === "asrProvider" && ASR_PROVIDER_DEFAULTS[nextProvider]) {
+      return switchCloudAsrProvider({ state, dispatch, updateWorkspaceSettings }, value);
     }
     if (key === "ragEmbeddingDevice" && value === "gpu" && state.ui.runtimeCapabilities?.gpuEmbeddingAvailable === false) {
       dispatch({ type: "load_failed", message: state.ui.runtimeCapabilities.unavailableReason });
@@ -342,15 +389,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onTestAsrConnection() {
     const nextUi = normalizeUiSettings(state.ui);
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi);
-      const persistedUi = {
-        ...nextUi,
-        ...savedSettings,
-        asrApiKey: "",
-      };
-      dispatch({ type: "workspace_settings_loaded", settings: persistedUi });
-
-      const result = await testAsrSettings(persistedUi);
+      const result = await testAsrSettings(nextUi);
       return {
         ok: result.ok === true,
         message: typeof result.message === "string" ? result.message : "ASR 连接正常",

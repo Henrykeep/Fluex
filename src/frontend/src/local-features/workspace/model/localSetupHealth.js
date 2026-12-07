@@ -36,25 +36,25 @@ export function evaluateLocalSetupHealth({
     missingParts: llmMissingParts,
   };
 
-  const asrProvider = ["faster_whisper", "whisper_cpp", "aliyun_bailian"].includes(ui.asrProvider)
+  const asrProvider = ["faster_whisper", "whisper_cpp", "aliyun_bailian", "deepgram"].includes(ui.asrProvider)
     ? ui.asrProvider
     : "faster_whisper";
 
   let asrItem;
-  if (asrProvider === "aliyun_bailian") {
+  if (asrProvider === "aliyun_bailian" || asrProvider === "deepgram") {
     const hasAsrKey = Boolean(ui.hasAsrApiKey || ui.asrApiKeyMasked || ui.asrApiKey?.trim());
-    const hasAsrModel = Boolean((ui.asrCloudModel || "paraformer-v2").trim());
+    const hasAsrModel = Boolean((ui.asrCloudModel || (asrProvider === "deepgram" ? "nova-3" : "paraformer-v2")).trim());
     const asrReady = hasAsrKey && hasAsrModel;
     asrItem = {
       id: "asr",
       required: true,
       tab: "ai",
-      title: "语音转写（阿里云百炼）",
+      title: asrProvider === "deepgram" ? "语音转写（Deepgram）" : "语音转写（阿里云百炼）",
       status: asrReady ? "ready" : "missing",
       summary: asrReady
         ? `已配置 ${ui.asrCloudModel || "paraformer-v2"}`
-        : "尚未配置阿里云百炼 ASR API Key（或可改用本地 Faster-Whisper）",
-      description: "推荐使用阿里云百炼（云端免下模型，开箱即用）或本地 Faster-Whisper 进行视频语音转写。",
+        : `尚未配置${asrProvider === "deepgram" ? "Deepgram" : "阿里云百炼"} ASR API Key（或可改用本地 Faster-Whisper）`,
+      description: "推荐使用云端 ASR（免下模型，开箱即用）或本地 Faster-Whisper 进行视频语音转写。",
       provider: asrProvider,
       recommendedModelId: null,
     };

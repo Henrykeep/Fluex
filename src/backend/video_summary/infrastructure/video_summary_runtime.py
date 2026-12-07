@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from backend.video_summary.infrastructure.asr.aliyun_bailian_transcriber import AliyunBailianTranscriber
+from backend.video_summary.infrastructure.asr.deepgram_transcriber import DeepgramTranscriber
 from backend.video_summary.infrastructure.asr.faster_whisper_transcriber import FasterWhisperTranscriber
 from backend.video_summary.infrastructure.asr.faster_whisper_models import FasterWhisperModelManager
 from backend.video_summary.infrastructure.asr.whisper_cpp_models import WhisperCppModelManager
@@ -222,6 +223,20 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
                 provider=provider,
                 device="cloud",
                 model_label=settings.asr.aliyun_bailian.model,
+            ),
+        )
+    if provider == "deepgram":
+        return (
+            DeepgramTranscriber(
+                model=settings.asr.deepgram.model,
+                base_url=settings.asr.deepgram.base_url,
+                api_key=settings.asr.deepgram.api_key,
+                language=settings.asr.language,
+            ),
+            AsrRuntimeInfo(
+                provider=provider,
+                device="cloud",
+                model_label=settings.asr.deepgram.model,
             ),
         )
 

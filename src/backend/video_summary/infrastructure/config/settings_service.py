@@ -46,6 +46,7 @@ from backend.video_summary.infrastructure.config.settings import (
     replace_agent_context_answer_detail_level,
     replace_agent_context_reasoning_effort,
     replace_agent_context_talk_custom_prompt,
+    replace_deepgram_asr_settings,
     replace_faster_whisper_model_size,
     replace_whisper_cpp_model,
     replace_faster_whisper_transcription_mode,
@@ -315,10 +316,7 @@ class SettingsService:
                 else settings.asr.faster_whisper.model_size
             ),
             transcription_mode=settings.asr.faster_whisper.transcription_mode,
-            asr_cloud_model=settings.asr.aliyun_bailian.model,
-            asr_base_url=settings.asr.aliyun_bailian.base_url,
-            has_asr_api_key=bool(env_settings.dashscope_api_key),
-            asr_api_key_masked=_mask_api_key(env_settings.dashscope_api_key),
+            **self._asr_cloud_view(settings, env_settings),
             rag_embedding_device=settings.agent_retrieval.embedding_device,
             rag_max_hits=settings.agent_retrieval.max_hits,
             rag_rerank_enabled=rag_rerank_enabled,
@@ -422,7 +420,7 @@ class SettingsService:
             if normalized_asr_provider == "whisper_cpp"
             else self._faster_whisper_model_manager
         )
-        if normalized_asr_provider != "aliyun_bailian" and not model_manager.is_supported(asr_model_quality):
+        if normalized_asr_provider in {"faster_whisper", "whisper_cpp"} and not model_manager.is_supported(asr_model_quality):
             raise SettingsValidationError(f"unsupported asr model '{asr_model_quality}'")
         if asr_base_url and not asr_base_url.strip().startswith(("http://", "https://")):
             raise SettingsValidationError("ASR API 地址必须包含 http:// 或 https://。")
@@ -487,11 +485,18 @@ class SettingsService:
             elif normalized_asr_provider == "faster_whisper":
                 next_settings = replace_faster_whisper_model_size(next_settings, asr_model_quality)
             next_settings = replace_faster_whisper_transcription_mode(next_settings, transcription_mode)
-            next_settings = replace_aliyun_bailian_asr_settings(
-                next_settings,
-                base_url=asr_base_url,
-                model=asr_cloud_model,
-            )
+            if normalized_asr_provider == "aliyun_bailian":
+                next_settings = replace_aliyun_bailian_asr_settings(
+                    next_settings,
+                    base_url=asr_base_url,
+                    model=asr_cloud_model,
+                )
+            elif normalized_asr_provider == "deepgram":
+                next_settings = replace_deepgram_asr_settings(
+                    next_settings,
+                    base_url=asr_base_url,
+                    model=asr_cloud_model,
+                )
             next_settings = replace_agent_retrieval_runtime_settings(
                 next_settings,
                 embedding_device=rag_embedding_device,
@@ -537,7 +542,16 @@ class SettingsService:
                         model=env_settings.model,
                         api_key=env_settings.api_key,
                         hf_endpoint=env_settings.hf_endpoint,
-                        dashscope_api_key=asr_api_key.strip(),
+                        dashscope_api_key=(
+                            asr_api_key.strip()
+                            if normalized_asr_provider == "aliyun_bailian"
+                            else env_settings.dashscope_api_key
+                        ),
+                        deepgram_api_key=(
+                            asr_api_key.strip()
+                            if normalized_asr_provider == "deepgram"
+                            else env_settings.deepgram_api_key
+                        ),
                     ),
                 )
                 apply_runtime_env_overrides(self._root_dir)
@@ -554,10 +568,7 @@ class SettingsService:
                 else next_settings.asr.faster_whisper.model_size
             ),
             transcription_mode=transcription_mode,
-            asr_cloud_model=next_settings.asr.aliyun_bailian.model,
-            asr_base_url=next_settings.asr.aliyun_bailian.base_url,
-            has_asr_api_key=bool(env_settings.dashscope_api_key),
-            asr_api_key_masked=_mask_api_key(env_settings.dashscope_api_key),
+            **self._asr_cloud_view(next_settings, env_settings),
             rag_embedding_device=next_settings.agent_retrieval.embedding_device,
             rag_max_hits=next_settings.agent_retrieval.max_hits,
             rag_rerank_enabled=next_settings.agent_retrieval.rerank_enabled,
@@ -603,7 +614,11 @@ class SettingsService:
 
     def get_asr_api_key(self) -> str:
         """读取 `.env` 中明文保存的 ASR API Key。"""
-        return load_env_settings(self._root_dir).dashscope_api_key
+        settings = load_settings(self._config_path, self._root_dir)
+        env_settings = load_env_settings(self._root_dir)
+        if settings.asr.provider == "deepgram":
+            return env_settings.deepgram_api_key
+        return env_settings.dashscope_api_key
 
     def test_asr_settings(
         self,
@@ -621,14 +636,36 @@ class SettingsService:
             return "本地 faster-whisper 无需云端连接测试。"
         if normalized_provider == "whisper_cpp":
             return "本地 whisper.cpp 无需云端连接测试。"
-        if normalized_provider != "aliyun_bailian":
+        if normalized_provider not in {"aliyun_bailian", "deepgram"}:
             raise SettingsValidationError(f"unsupported asr provider '{normalized_provider}'")
 
         model = asr_cloud_model.strip()
         if not model:
             raise SettingsValidationError("ASR 云端模型名称不能为空。")
+        if normalized_provider == "deepgram":
+            api_key = self._resolve_asr_api_key("deepgram", asr_api_key)
+            if not api_key:
+                raise SettingsValidationError("请先填写 Deepgram ASR API Key。")
+            base_address = asr_base_url.strip().rstrip("/")
+            if not base_address.startswith(("http://", "https://")):
+                raise SettingsValidationError("Deepgram API 地址必须包含 http:// 或 https://。")
+            try:
+                response = httpx.post(
+                    f"{base_address}/v1/auth/grant",
+                    headers={"Authorization": f"Token {api_key}"},
+                    json={},
+                    timeout=10.0,
+                )
+            except httpx.HTTPError as error:
+                raise RuntimeError(f"Deepgram ASR 连接失败：{error}") from error
+            if response.status_code in {401, 403}:
+                raise RuntimeError("Deepgram API Key 无效或无权限，请检查后重试。")
+            if response.status_code != 200:
+                raise RuntimeError(f"Deepgram ASR 连接失败：HTTP {response.status_code}")
+            return "Deepgram ASR 连接正常。"
+
         base_address = _normalize_dashscope_base_address(asr_base_url)
-        api_key = self._resolve_asr_api_key(asr_api_key)
+        api_key = self._resolve_asr_api_key("aliyun_bailian", asr_api_key)
         if not api_key:
             raise SettingsValidationError("请先填写阿里云百炼 ASR API Key。")
 
@@ -794,6 +831,7 @@ class SettingsService:
         hf_endpoint: str,
     ) -> None:
         """把 LLM provider 配置封装为 `EnvSettings` 并落盘到 `.env`（原子写）。"""
+        env_settings = load_env_settings(self._root_dir)
         save_env_settings(
             self._root_dir,
             EnvSettings(
@@ -802,7 +840,8 @@ class SettingsService:
                 model=openai_model,
                 api_key=openai_api_key,
                 hf_endpoint=hf_endpoint,
-                dashscope_api_key=load_env_settings(self._root_dir).dashscope_api_key,
+                dashscope_api_key=env_settings.dashscope_api_key,
+                deepgram_api_key=env_settings.deepgram_api_key,
             ),
         )
         apply_runtime_env_overrides(self._root_dir)
@@ -871,11 +910,26 @@ class SettingsService:
             return load_env_settings(self._root_dir).api_key
         return openai_api_key.strip()
 
-    def _resolve_asr_api_key(self, asr_api_key: str | None) -> str:
-        """解析"本次传入"的 ASR API Key：`None` 时回落到 `.env` 现有值。"""
-        if asr_api_key is None:
-            return load_env_settings(self._root_dir).dashscope_api_key
-        return asr_api_key.strip()
+    def _resolve_asr_api_key(self, provider: str, asr_api_key: str | None) -> str:
+        env_settings = load_env_settings(self._root_dir)
+        if asr_api_key is not None:
+            return asr_api_key.strip()
+        return env_settings.deepgram_api_key if provider == "deepgram" else env_settings.dashscope_api_key
+
+    def _asr_cloud_view(self, settings: AppSettings, env_settings: EnvSettings) -> dict[str, object]:
+        if settings.asr.provider == "deepgram":
+            return {
+                "asr_cloud_model": settings.asr.deepgram.model,
+                "asr_base_url": settings.asr.deepgram.base_url,
+                "has_asr_api_key": bool(env_settings.deepgram_api_key),
+                "asr_api_key_masked": _mask_api_key(env_settings.deepgram_api_key),
+            }
+        return {
+            "asr_cloud_model": settings.asr.aliyun_bailian.model,
+            "asr_base_url": settings.asr.aliyun_bailian.base_url,
+            "has_asr_api_key": bool(env_settings.dashscope_api_key),
+            "asr_api_key_masked": _mask_api_key(env_settings.dashscope_api_key),
+        }
 
 
 def _provider_model_list_api_base(provider: str, base_url: str) -> str:

@@ -86,7 +86,7 @@ export function normalizeUiSettings(value) {
     transcriptEnhancementEnabled:
       typeof record.transcriptEnhancementEnabled === "boolean" ? record.transcriptEnhancementEnabled : true,
     asrProvider:
-      record.asrProvider === "aliyun_bailian" || record.asrProvider === "whisper_cpp"
+      ["aliyun_bailian", "deepgram", "whisper_cpp"].includes(record.asrProvider)
         ? record.asrProvider
         : "faster_whisper",
     asrModelQuality:
