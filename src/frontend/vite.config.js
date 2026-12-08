@@ -1,9 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
+import { safariLookbehindCompat } from "./scripts/vite-plugin-safari-lookbehind.mjs";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), safariLookbehindCompat()],
+  // Keep the module that gets patched out of the dev dependency prebundle;
+  // otherwise esbuild caches the raw lookbehind and old Safari still fails in dev.
+  optimizeDeps: {
+    exclude: ["mdast-util-gfm-autolink-literal"],
+  },
   resolve: {
     alias: {
       "@src": path.resolve(__dirname, "src"),
