@@ -15,19 +15,25 @@ const dependencyPath = join(workspaceNodeModules, "mdast-util-gfm-autolink-liter
 const originalSource = await readFile(dependencyPath, "utf8");
 const patchedSource = patchAutolinkLiteralSource(originalSource);
 
-let tempDir = null;
+const tempDirs = [];
 
 afterAll(async () => {
-  if (tempDir) {
-    await rm(tempDir, { recursive: true, force: true });
-  }
+  await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function importPatchedDependency() {
-  tempDir = await mkdtemp(join(workspaceNodeModules, ".cache/safari-lookbehind-"));
-  const patchedPath = join(tempDir, "index.mjs");
-  await writeFile(patchedPath, patchedSource);
-  return import(`${pathToFileURL(patchedPath).href}?v=${Date.now()}`);
+let patchedModulePromise = null;
+
+// `node_modules` always exists when the suite runs, so it is a safe parent even
+// after a clean `npm ci`; modules written there can still resolve bare imports.
+function importPatchedDependency() {
+  patchedModulePromise ??= (async () => {
+    const tempDir = await mkdtemp(join(workspaceNodeModules, ".safari-lookbehind-"));
+    tempDirs.push(tempDir);
+    const patchedPath = join(tempDir, "index.mjs");
+    await writeFile(patchedPath, patchedSource);
+    return import(`${pathToFileURL(patchedPath).href}?v=${Date.now()}`);
+  })();
+  return patchedModulePromise;
 }
 
 function renderEmailAutolinks(module, markdown) {
@@ -106,5 +112,14 @@ describe("safari lookbehind compatibility", () => {
     expect(plugin.transform(originalSource, "/workspace/src/other.js")).toBeNull();
     expect(plugin.transform(originalSource, "D:\\workspace\\node_modules\\mdast-util-gfm-autolink-literal\\lib\\index.js")).toBe(patchedSource);
     expect(plugin.transform(originalSource, "/workspace/node_modules/mdast-util-gfm-autolink-literal/lib/index.js?v=1234")).toBe(patchedSource);
+  });
+
+  test("is wired into the Vite config used by dev and build", async () => {
+    // Executing vite.config.js loads esbuild, which cannot run under jsdom, so
+    // assert the wiring from the source: a disconnected plugin must fail here.
+    const configSource = await readFile(join(process.cwd(), "vite.config.js"), "utf8");
+    expect(configSource).toContain('from "./scripts/vite-plugin-safari-lookbehind.mjs"');
+    expect(configSource).toMatch(/safariLookbehindCompat\(\)/);
+    expect(configSource).toContain('"mdast-util-gfm-autolink-literal"');
   });
 });
