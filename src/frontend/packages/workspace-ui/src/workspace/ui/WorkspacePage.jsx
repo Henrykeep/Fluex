@@ -23,6 +23,7 @@ import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./Works
 import { clampChatDrawerWidth, clampSidebarWidth, createPanelId, getPanelType, getStudioPanelIds, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, splitStudioPanel, STUDIO_PANEL_TYPES } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
+import { selectRequiredLocalAsrModel } from "../model/workspaceAsrModels";
 
 const WorkspaceLibraryHomePane = lazy(() =>
   import("./WorkspaceLibraryHomePane").then((module) => ({
@@ -130,7 +131,13 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const isPlaygroundHome = isPlaygroundSeries(activeSeries) && !selectedVideo;
   const chatScopeActive = selectedContextType === "series" || selectedContextType === "video";
   const hasRightPane = Boolean(activeSeries);
-  const currentAsrModel = generation.fasterWhisperModels?.find((model) => model.id === ui.asrModelQuality) ?? null;
+  // Cloud ASR providers do not need a downloaded local model; only local
+  // providers should switch the footer into the "download model" state.
+  const currentAsrModel = selectRequiredLocalAsrModel({
+    asrProvider: ui.asrProvider,
+    asrModelQuality: ui.asrModelQuality,
+    models: generation.fasterWhisperModels,
+  });
   const summaryLocked = selectedContextType === "series"
     ? !(activeSeries?.videos ?? []).some((video) => video.processed)
     : selectedContextType === "video" && selectedVideo?.processed !== true;
