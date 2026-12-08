@@ -85,6 +85,21 @@ describe("without AbortSignal.any", () => {
     expect(disposeSignal.aborted).toBe(true);
   });
 
+  test("cancels a rejected progress stream response", async () => {
+    const cancel = vi.fn();
+    const fetchMock = vi.fn(async () => new Response(new ReadableStream({ cancel }), {
+      status: 500,
+      headers: { "content-type": "text/event-stream" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createBrowserTransport();
+
+    const connection = transport.subscribe("/api/jobs/job-1/events");
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    connection.close();
+    transport.dispose();
+  });
+
   test("starts requests already aborted when the caller signal is aborted", async () => {
     let fetchInit;
     const fetchMock = vi.fn((url, init) => {

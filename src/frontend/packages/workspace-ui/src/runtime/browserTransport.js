@@ -129,6 +129,7 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
       async onopen(response) {
         if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
           connection.readyState = 2;
+          Promise.resolve(response.body?.cancel?.()).catch(() => {});
           throw new Error(`Progress stream rejected: ${response.status}`);
         }
         connection.readyState = 1;
