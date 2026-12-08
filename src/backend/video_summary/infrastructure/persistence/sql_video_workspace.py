@@ -6,7 +6,7 @@ import logging
 import mimetypes
 import shutil
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Lock, RLock
@@ -18,6 +18,7 @@ import json
 import hashlib
 from urllib.parse import quote
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import IntegrityError
 from filelock import FileLock
 from backend.video_summary.infrastructure.persistence.execution_context import require_execution_lease, observe_video_version, current_execution_claim
 from sqlalchemy.orm import Session, sessionmaker
@@ -51,11 +52,21 @@ from backend.core.citations import CitationReference
 LOGGER = logging.getLogger(__name__)
 
 _BROWSER_PREVIEW_KIND = "browser_preview"
-# Preview preparation is serialized per video across threads and processes.
-# The thread lock registry is module-wide because several SqlVideoWorkspace
-# instances (provider eviction / multi-worker) can share one process.
-_PREVIEW_THREAD_LOCKS: dict[str, RLock] = {}
-_PREVIEW_THREAD_LOCKS_GUARD = Lock()
+# File locks are serialized per lock path across threads and processes. The
+# thread registry is module-wide because several SqlVideoWorkspace instances
+# (provider eviction / multi-worker) can share one process.
+_THREAD_LOCKS: dict[str, RLock] = {}
+_THREAD_LOCKS_GUARD = Lock()
+
+
+def _stable_lock_name(identifier: str) -> str:
+    """Hash arbitrary identifiers before using them in a filesystem path.
+
+    Video ids come from URL path params, where an absolute, UNC or ``..``
+    segment would otherwise escape the lock directory; FileLock also unlinks
+    its lock file on release unless the file is preserved.
+    """
+    return hashlib.sha256(identifier.encode("utf-8")).hexdigest()
 
 
 class SqlVideoWorkspace:
@@ -235,6 +246,24 @@ class SqlVideoWorkspace:
             return None
         return VideoSourceDTO(series_id=series_id, video_id=video_id, title=row["title"], source_name=filename, source_type=row["source_kind"], source_path=source_path, output_dir=media_root / "jobs" / video_id, processed=row["content_version"] > 0, source_url=source_url)
 
+    def _owned_video_id(self, series_id: str, video_id: str) -> str | None:
+        """Return the stored id when the video is visible in this workspace."""
+        with self._sessions() as session:
+            return session.execute(
+                text("""SELECT v.id FROM videos v JOIN series s ON s.id=v.series_id
+                    WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id},
+            ).scalar()
+
+    def _video_is_visible(self, session: Session, video_id: str) -> bool:
+        return session.execute(
+            text("""SELECT 1 FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+            {"video": video_id, "workspace": self._workspace_id},
+        ).scalar() is not None
+
     def get_video_preview_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """返回浏览器可播放的预览媒体，必要时为历史媒体补建派生 Blob。
 
@@ -244,11 +273,17 @@ class SqlVideoWorkspace:
         """
         if not self._media_preview_enabled:
             return None
+        # Resolve the stored id before building a lock path: API path params can
+        # contain "..", drive-letter or UNC segments that would escape the lock
+        # directory (FileLock also unlinks its lock file on release by default).
+        canonical_video_id = self._owned_video_id(series_id, video_id)
+        if canonical_video_id is None:
+            return None
         # The source and its browser derivative must be resolved under the same
         # lock as relink/delete; otherwise a preview can be committed for a
         # source that was replaced while it was being transcoded.
-        with self._preview_lock(video_id):
-            source = self.get_video_source(series_id, video_id)
+        with self._preview_lock(canonical_video_id):
+            source = self.get_video_source(series_id, canonical_video_id)
             if source is None or source.source_path.suffix.lower() in AUDIO_SUFFIXES:
                 return source
             needs_fast_start = self._media_processor.needs_browser_playback_optimization(source.source_path)
@@ -256,18 +291,20 @@ class SqlVideoWorkspace:
             if not needs_fast_start and not needs_transcode:
                 return source
 
-            preview_path = self._materialize_browser_preview(video_id)
-            if (
-                preview_path is not None
-                and needs_transcode
-                and self._media_processor.needs_browser_playback_transcode(preview_path)
-            ):
-                # A preview created before codec support existed is still
-                # unplayable; drop it before creating the replacement.
-                self._delete_browser_previews_locked(video_id)
+            preview_path = self._materialize_browser_preview(canonical_video_id)
+            # Always re-check a cached derivative: it may predate codec support
+            # (an AV1 preview written by an older release) even when the current
+            # source only needs a faststart container fix.
+            if preview_path is not None and self._media_processor.needs_browser_playback_transcode(preview_path):
+                self._delete_browser_previews_locked(canonical_video_id)
                 preview_path = None
             if preview_path is None:
-                preview_path = self._create_browser_preview_locked(video_id, source.source_path)
+                try:
+                    preview_path = self._create_browser_preview_locked(canonical_video_id, source.source_path)
+                except LookupError:
+                    # The video was deleted while its preview was being built;
+                    # the commit already removed the orphaned blob.
+                    return None
             return VideoSourceDTO(
                 series_id=source.series_id,
                 video_id=source.video_id,
@@ -872,11 +909,17 @@ class SqlVideoWorkspace:
             storage_mode = resolved_video["storage_mode"]
             self._validate_import_paths([source_path], storage_mode)
             self._delete_browser_previews_locked(resolved_video_id)
-            with self._sessions.begin() as session:
-                require_execution_lease(session, self._workspace_id)
-                external = session.get(ExternalMediaReference, resolved_video_id)
-                if external is not None:
-                    external.source_path = str(source_path)
+            # The source swap must serialize with delete_series so the delete
+            # cannot snapshot a series while this video is being re-pointed.
+            # Only the short DB sections take the lifecycle lock.
+            with self._lifecycle_lock():
+                with self._sessions.begin() as session:
+                    require_execution_lease(session, self._workspace_id)
+                    if not self._video_is_visible(session, resolved_video_id):
+                        raise LookupError("Linked video does not exist.")
+                    external = session.get(ExternalMediaReference, resolved_video_id)
+                    if external is not None:
+                        external.source_path = str(source_path)
             if external is not None:
                 self._prepare_browser_preview_locked(resolved_video_id, source_path)
                 return
@@ -884,11 +927,21 @@ class SqlVideoWorkspace:
                 resolved_video_id, source_path, storage_mode=storage_mode,
                 object_key=f"media/{resolved_video_id}/{new_ulid()}/source{source_path.suffix.lower()}",
             )
-            with self._sessions.begin() as session:
-                require_execution_lease(session, self._workspace_id)
-                previous = session.execute(text("SELECT blob_key,sha256,byte_size,media_type FROM media_objects WHERE video_id=:video"), {"video": resolved_video_id}).mappings().all()
-                session.execute(text("DELETE FROM media_objects WHERE video_id=:video"), {"video": resolved_video_id})
-                session.add(MediaObject(id=new_ulid(), video_id=resolved_video_id, blob_key=reference.key, media_type=reference.content_type, byte_size=reference.byte_size, sha256=reference.sha256, state="ready"))
+            previous: list[Any] = []
+            try:
+                with self._lifecycle_lock():
+                    with self._sessions.begin() as session:
+                        require_execution_lease(session, self._workspace_id)
+                        if not self._video_is_visible(session, resolved_video_id):
+                            raise LookupError("Linked video does not exist.")
+                        previous = session.execute(text("SELECT blob_key,sha256,byte_size,media_type FROM media_objects WHERE video_id=:video"), {"video": resolved_video_id}).mappings().all()
+                        session.execute(text("DELETE FROM media_objects WHERE video_id=:video"), {"video": resolved_video_id})
+                        session.add(MediaObject(id=new_ulid(), video_id=resolved_video_id, blob_key=reference.key, media_type=reference.content_type, byte_size=reference.byte_size, sha256=reference.sha256, state="ready"))
+            except Exception:
+                # The new source blob never became referenced. Drop it so a
+                # deletion that won the race does not leave an orphan.
+                self._delete_blob_best_effort(reference)
+                raise
             for row in previous:
                 self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
             if storage_mode == "hardlink":
@@ -993,9 +1046,13 @@ class SqlVideoWorkspace:
         return result.rowcount == 1
 
     def delete_video(self, series_id: str, video_id: str) -> bool:
+        # Never build a filesystem lock path from an unvalidated path param.
+        canonical_video_id = self._owned_video_id(series_id, video_id)
+        if canonical_video_id is None:
+            return False
         # Hold the preview lock so a long transcode cannot publish a preview
         # after the video row (and its artifact cleanup) is gone.
-        with self._preview_lock(video_id):
+        with self._preview_lock(canonical_video_id):
             with self._sessions.begin() as session:
                 require_execution_lease(session, self._workspace_id)
                 owned_series = session.execute(text("SELECT id FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL FOR UPDATE"),
@@ -1025,14 +1082,14 @@ class SqlVideoWorkspace:
             return True
 
     def delete_series(self, series_id: str) -> bool:
-        # Lock every known video before touching the series so no in-flight
-        # preview can commit after its row was deleted. Videos created after
-        # this snapshot are still protected by _commit_browser_preview_locked.
-        with self._sessions() as session:
-            known_video_ids = list(session.execute(
-                text("SELECT id FROM videos WHERE series_id=:series"), {"series": series_id},
-            ).scalars())
-        with self._preview_locks(known_video_ids):
+        # Preview publication takes the same workspace lifecycle lock around its
+        # artifact insert. Holding it across the row snapshot, deletion and blob
+        # cleanup closes the orphan window without taking a per-video file lock:
+        # an in-flight transcode only holds the video lock, so it is never
+        # waited on here, and its later commit sees the video is gone and
+        # removes its own blob. Per-video locks would also cost one fd per
+        # video, which large series cannot afford.
+        with self._lifecycle_lock():
             with self._sessions.begin() as session:
                 require_execution_lease(session, self._workspace_id)
                 owned_series = session.execute(text("SELECT id FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL FOR UPDATE"), {"series": series_id, "workspace": self._workspace_id}).scalar()
@@ -1164,6 +1221,10 @@ class SqlVideoWorkspace:
             return
         if self._media_processor.needs_browser_playback_transcode(source_path):
             return
+        # A concurrent preview request may have published the derivative
+        # between the DB commit and this lock; reuse it instead of remuxing.
+        if self._materialize_browser_preview(video_id) is not None:
+            return
         self._create_browser_preview_locked(video_id, source_path, transcode_incompatible=False)
 
     @contextmanager
@@ -1225,44 +1286,56 @@ class SqlVideoWorkspace:
             ),
         )
         try:
-            with self._sessions.begin() as session:
-                require_execution_lease(session, self._workspace_id)
-                still_exists = session.execute(
-                    text("""SELECT 1 FROM videos v JOIN series s ON s.id=v.series_id
-                        WHERE v.id=:video AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
-                    {"video": video_id, "workspace": self._workspace_id},
-                ).scalar()
-                if still_exists is None:
-                    raise LookupError("Video disappeared while preparing its browser preview.")
-                session.add(
-                    Artifact(
-                        id=new_ulid(),
-                        workspace_id=self._workspace_id,
-                        video_id=video_id,
-                        content_version=None,
-                        kind=_BROWSER_PREVIEW_KIND,
-                        blob_key=reference.key,
-                        sha256=reference.sha256,
-                        byte_size=reference.byte_size,
-                        media_type=reference.content_type,
+            # Publishing the row must serialize with delete_series, which
+            # snapshots and deletes artifact rows and their blobs; a row
+            # committed after that snapshot would have no cleanup entry.
+            with self._lifecycle_lock():
+                with self._sessions.begin() as session:
+                    require_execution_lease(session, self._workspace_id)
+                    if not self._video_is_visible(session, video_id):
+                        raise LookupError("Video disappeared while preparing its browser preview.")
+                    session.add(
+                        Artifact(
+                            id=new_ulid(),
+                            workspace_id=self._workspace_id,
+                            video_id=video_id,
+                            content_version=None,
+                            kind=_BROWSER_PREVIEW_KIND,
+                            blob_key=reference.key,
+                            sha256=reference.sha256,
+                            byte_size=reference.byte_size,
+                            media_type=reference.content_type,
+                        )
                     )
-                )
+                try:
+                    self._delete_browser_previews_locked(video_id, keep_key=reference.key)
+                except Exception:
+                    # The new preview is already usable; stale rows must not fail the request.
+                    LOGGER.exception(
+                        "failed to remove stale browser previews",
+                        extra={"video_id": video_id, "keep_key": reference.key},
+                    )
+        except IntegrityError:
+            # Only a duplicate content-addressed row from a concurrent retry
+            # may be treated as success; anything else is a real failure.
+            if self._browser_preview_artifact_exists(reference.key):
+                return reference
+            self._delete_blob_best_effort(reference)
+            raise
         except Exception:
-            # A concurrent retry may have inserted the identical content-addressed
-            # row; keep the blob in that case, otherwise remove the orphan.
+            # Lease loss, closure or connectivity failures must stay visible.
+            # Drop the orphan blob only when no artifact row references it.
             if not self._browser_preview_artifact_exists(reference.key):
-                self._blobs.delete(reference)
-                raise
-            return reference
-        try:
-            self._delete_browser_previews_locked(video_id, keep_key=reference.key)
-        except Exception:
-            # The new preview is already usable; stale rows must not fail the request.
-            LOGGER.exception(
-                "failed to remove stale browser previews",
-                extra={"video_id": video_id, "keep_key": reference.key},
-            )
+                self._delete_blob_best_effort(reference)
+            raise
         return reference
+
+    def _delete_blob_best_effort(self, reference: BlobReference) -> None:
+        try:
+            self._blobs.delete(reference)
+        except Exception:
+            # Cleanup failures must not mask the error that triggered them.
+            LOGGER.exception("failed to delete preview blob", extra={"blob_key": reference.key})
 
     def _browser_preview_artifact_exists(self, blob_key: str) -> bool:
         try:
@@ -1314,6 +1387,20 @@ class SqlVideoWorkspace:
                 self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
 
     @contextmanager
+    def _file_lock(self, directory: str, identifier: str) -> Iterator[None]:
+        # Hash the identifier instead of embedding it in the path: video ids
+        # arrive from URL path params and an absolute/UNC/".." segment would
+        # escape the lock directory. preserve_lock_file keeps FileLock from
+        # unlinking the target on release, which could delete unrelated files.
+        lock_path = self._cache_root / directory / f"{_stable_lock_name(identifier)}.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        key = str(lock_path.resolve())
+        with _THREAD_LOCKS_GUARD:
+            thread_lock = _THREAD_LOCKS.setdefault(key, RLock())
+        with thread_lock, FileLock(key, preserve_lock_file=True):
+            yield
+
+    @contextmanager
     def _preview_lock(self, video_id: str) -> Iterator[None]:
         """Serialize one video's preview lifecycle across threads and processes.
 
@@ -1321,20 +1408,18 @@ class SqlVideoWorkspace:
         lock, and nested acquisition would deadlock in another process while
         the outer acquisition is still running.
         """
-        lock_path = self._cache_root / "preview-locks" / f"{video_id}.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        key = str(lock_path.resolve())
-        with _PREVIEW_THREAD_LOCKS_GUARD:
-            thread_lock = _PREVIEW_THREAD_LOCKS.setdefault(key, RLock())
-        with thread_lock, FileLock(key):
+        with self._file_lock("preview-locks", video_id):
             yield
 
     @contextmanager
-    def _preview_locks(self, video_ids: list[str]) -> Iterator[None]:
-        """Acquire several preview locks in a stable order (delete_series)."""
-        with ExitStack() as stack:
-            for video_id in sorted(set(video_ids)):
-                stack.enter_context(self._preview_lock(video_id))
+    def _lifecycle_lock(self) -> Iterator[None]:
+        """Serialize preview publication with destructive series changes.
+
+        Held only for the short DB commit/delete sections, never for a
+        transcode or file copy, so deleting a large series cannot hang behind
+        a long conversion.
+        """
+        with self._file_lock("lifecycle-locks", f"workspace\0{self._workspace_id}"):
             yield
 
     def get_video_knowledge_cards(self, series_id: str, video_id: str) -> VideoKnowledgeCardsDTO | None:
