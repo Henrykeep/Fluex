@@ -115,6 +115,7 @@ export function WorkspaceVideoPlayer({
               controlsList="nodownload noplaybackrate noremoteplayback"
               disablePictureInPicture
               preload="metadata"
+              playsInline
               onPlay={() => onPlaybackStateChange(true)}
               onPause={() => onPlaybackStateChange(false)}
               onEnded={() => {

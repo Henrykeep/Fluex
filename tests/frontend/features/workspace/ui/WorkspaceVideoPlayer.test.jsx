@@ -117,6 +117,12 @@ describe("WorkspaceVideoPlayer", () => {
     expect(pauseSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps iOS playback inline instead of forcing fullscreen", () => {
+    const { container } = render(<WorkspaceVideoPlayer videoSource="/api/videos/s1/v1/preview" />);
+
+    expect(container.querySelector("video")).toHaveAttribute("playsinline");
+  });
+
   it("uses the native subtitle track while the video is fullscreen", async () => {
     const { container } = render(
       <WorkspaceVideoPlayer

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -20,6 +21,12 @@ from backend.video_summary.generation.ports import NoTranscribableAudioError, No
 
 LOGGER = logging.getLogger(__name__)
 _DEFAULT_FRAME_EXTRACT_TIMEOUT_SECONDS = 30.0
+_MP4_SUFFIXES = {".mp4", ".m4v", ".mov"}
+# iOS Safari only decodes AV1 on devices with a hardware AV1 decoder (iPhone 15
+# Pro and newer); HEVC in MP4 is equally unusable on many desktop browsers.
+# H.264/AAC is the one combination every browser in use here can play.
+_BROWSER_VIDEO_CODECS = frozenset({"h264"})
+_BROWSER_AUDIO_CODECS = frozenset({"aac", "mp3"})
 
 
 def _communicate_process(
@@ -229,6 +236,18 @@ class FfmpegMediaProcessor:
         return output_path
 
     def ensure_browser_playable_mp4(self, video_path: Path) -> Path:
+        """让 MP4 家族容器成为所有浏览器都能播放的副本。
+
+        - 编解码器不受浏览器支持时（AV1/HEVC/其它音频），转码为 H.264 + AAC；
+        - 仅索引位于媒体数据之后时，无损重封装并前置 ``moov``。
+
+        非 MP4 家族容器不做处理（调用方只对可预览的 MP4 使用本方法）。
+        """
+        if self.needs_browser_playback_transcode(video_path):
+            return self._transcode_for_browser(video_path)
+        return self.ensure_mp4_fast_start(video_path)
+
+    def ensure_mp4_fast_start(self, video_path: Path) -> Path:
         """将索引位于媒体数据之后的 MP4 无损重封装为可快速起播的文件。
 
         仅处理 MP4 家族容器；完整 ``moov`` 索引已经位于 ``mdat`` 前且不是
@@ -257,6 +276,76 @@ class FfmpegMediaProcessor:
             "+faststart",
             str(temporary_path),
         ]
+        self._run_browser_preparation(command, video_path, temporary_path)
+        return video_path
+
+    def needs_browser_playback_optimization(self, video_path: Path) -> bool:
+        """返回媒体是否需要无损重封装才能被浏览器快速起播。"""
+        if video_path.suffix.lower() not in _MP4_SUFFIXES:
+            return False
+        return _is_browser_playable_mp4(video_path) is False
+
+    def needs_browser_playback_transcode(self, video_path: Path) -> bool:
+        """返回媒体是否使用了浏览器（尤其是 iOS Safari）无法解码的编码。
+
+        只检查 MP4 家族容器；探测失败时按“无需转码”处理，让原有的快速
+        起播逻辑继续工作，而不是因为一次 ffprobe 抖动阻断预览。
+        """
+        if video_path.suffix.lower() not in _MP4_SUFFIXES:
+            return False
+        video_codec, audio_codec = self._probe_stream_codecs(video_path)
+        if video_codec is None:
+            return False
+        if video_codec not in _BROWSER_VIDEO_CODECS:
+            return True
+        return audio_codec is not None and audio_codec not in _BROWSER_AUDIO_CODECS
+
+    def _probe_stream_codecs(self, video_path: Path) -> tuple[str | None, str | None]:
+        try:
+            stat = video_path.stat()
+        except OSError:
+            return _probe_codecs_for_version(str(video_path.resolve()), -1, -1)
+        return _probe_codecs_for_version(str(video_path.resolve()), stat.st_mtime_ns, stat.st_size)
+
+    def _transcode_for_browser(self, video_path: Path) -> Path:
+        temporary_path = video_path.with_name(
+            f".{video_path.stem}.{uuid4().hex}.browser{video_path.suffix}"
+        )
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-y",
+            "-i",
+            str(video_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            # yuv420p requires even dimensions; sources are usually even already.
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
+            str(temporary_path),
+        ]
+        self._run_browser_preparation(command, video_path, temporary_path)
+        return video_path
+
+    def _run_browser_preparation(self, command: list[str], video_path: Path, temporary_path: Path) -> None:
         try:
             result = subprocess.run(
                 command,
@@ -276,13 +365,6 @@ class FfmpegMediaProcessor:
             temporary_path.replace(video_path)
         finally:
             temporary_path.unlink(missing_ok=True)
-        return video_path
-
-    def needs_browser_playback_optimization(self, video_path: Path) -> bool:
-        """返回媒体是否需要无损重封装才能被浏览器快速起播。"""
-        if video_path.suffix.lower() not in {".mp4", ".m4v", ".mov"}:
-            return False
-        return _is_browser_playable_mp4(video_path) is False
 
     @staticmethod
     def _has_audio_stream(video_path: Path) -> bool:
@@ -343,6 +425,40 @@ def _cached_has_video_stream(video_path: Path) -> bool:
 @lru_cache(maxsize=256)
 def _has_video_stream_for_version(path: str, _mtime_ns: int, _size: int) -> bool:
     return FfmpegMediaProcessor._has_video_stream(Path(path))
+
+
+@lru_cache(maxsize=256)
+def _probe_codecs_for_version(path: str, _mtime_ns: int, _size: int) -> tuple[str | None, str | None]:
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name",
+            "-of",
+            "json",
+            path,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0:
+        LOGGER.warning(
+            "ffprobe failed while checking browser compatibility",
+            extra={"event": "ffprobe_codec_check_failed", "video_path": path, "stderr": result.stderr},
+        )
+        return None, None
+    try:
+        streams = json.loads(result.stdout or "{}").get("streams", [])
+    except (AttributeError, TypeError, ValueError):
+        return None, None
+    video_codec = next((stream.get("codec_name") for stream in streams if stream.get("codec_type") == "video"), None)
+    audio_codec = next((stream.get("codec_name") for stream in streams if stream.get("codec_type") == "audio"), None)
+    return video_codec, audio_codec
 
 
 def _raise_ffmpeg_failure(

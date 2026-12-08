@@ -41,11 +41,30 @@ from backend.video_summary.library.models import BilibiliUrlInfoDTO
 BILIBILI_COOKIE_REQUIRED_MESSAGE = "风控拦截，请配置cookie"
 _BILIBILI_LOGIN_URL = "https://passport.bilibili.com/login"
 _BILIBILI_DEFAULT_BROWSER_PORT = 9223
+# yt-dlp sorts AV1 ahead of H.264 when both are offered, but iOS Safari can
+# only decode AV1 on iPhone 15 Pro and newer (hardware AV1). Prefer the
+# universally playable H.264 + AAC streams, keeping unrestricted fallbacks for
+# videos that only offer other codecs.
 _BILIBILI_DOWNLOAD_FORMATS = (
-    ("720p 30fps", "bv*[height<=720][fps<=30]+ba/b[height<=720][fps<=30]"),
-    ("720p", "bv*[height<=720]+ba/b[height<=720]"),
-    ("480p", "bv*[height<=480]+ba/b[height<=480]"),
-    ("best", "b[ext=mp4]/best"),
+    (
+        "720p 30fps",
+        "bv*[height<=720][fps<=30][vcodec^=avc]+ba[acodec^=mp4a]"
+        "/bv*[height<=720][fps<=30][vcodec^=avc]+ba"
+        "/bv*[height<=720][fps<=30]+ba/b[height<=720][fps<=30]",
+    ),
+    (
+        "720p",
+        "bv*[height<=720][vcodec^=avc]+ba[acodec^=mp4a]"
+        "/bv*[height<=720][vcodec^=avc]+ba"
+        "/bv*[height<=720]+ba/b[height<=720]",
+    ),
+    (
+        "480p",
+        "bv*[height<=480][vcodec^=avc]+ba[acodec^=mp4a]"
+        "/bv*[height<=480][vcodec^=avc]+ba"
+        "/bv*[height<=480]+ba/b[height<=480]",
+    ),
+    ("best", "b[ext=mp4][vcodec^=avc]/b[ext=mp4]/best"),
 )
 
 
@@ -53,8 +72,13 @@ def _capped_download_formats(max_height: int) -> tuple[tuple[str, str], ...]:
     if max_height <= 0:
         raise ValueError("max_height must be positive.")
     return (
-        (f"{max_height}p", f"bv*[height<=?{max_height}]+ba/b[height<=?{max_height}]"),
-        ("最低清晰度", "wv*+ba/w"),
+        (
+            f"{max_height}p",
+            f"bv*[height<=?{max_height}][vcodec^=avc]+ba[acodec^=mp4a]"
+            f"/bv*[height<=?{max_height}][vcodec^=avc]+ba"
+            f"/bv*[height<=?{max_height}]+ba/b[height<=?{max_height}]",
+        ),
+        ("最低清晰度", "wv*[vcodec^=avc]+ba[acodec^=mp4a]/wv*+ba/w"),
     )
 
 

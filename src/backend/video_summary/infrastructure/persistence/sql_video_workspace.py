@@ -233,17 +233,33 @@ class SqlVideoWorkspace:
         return VideoSourceDTO(series_id=series_id, video_id=video_id, title=row["title"], source_name=filename, source_type=row["source_kind"], source_path=source_path, output_dir=media_root / "jobs" / video_id, processed=row["content_version"] > 0, source_url=source_url)
 
     def get_video_preview_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
-        """返回可快速起播的预览媒体，必要时为历史媒体补建派生 Blob。"""
+        """返回浏览器可播放的预览媒体，必要时为历史媒体补建派生 Blob。
+
+        除“索引在尾部”的无损重封装外，编码不受浏览器支持（iOS Safari 无法
+        解码 AV1/HEVC）的媒体也需要生成预览副本——第一次请求会触发一次
+        转码，之后直接复用 Blob 缓存。
+        """
         if not self._media_preview_enabled:
             return None
         source = self.get_video_source(series_id, video_id)
         if source is None or source.source_path.suffix.lower() in AUDIO_SUFFIXES:
             return source
-        if not self._media_processor.needs_browser_playback_optimization(source.source_path):
+        needs_fast_start = self._media_processor.needs_browser_playback_optimization(source.source_path)
+        needs_transcode = self._media_processor.needs_browser_playback_transcode(source.source_path)
+        if not needs_fast_start and not needs_transcode:
             return source
 
         with self._preview_lock(video_id):
             preview_path = self._materialize_browser_preview(video_id)
+            if (
+                preview_path is not None
+                and needs_transcode
+                and self._media_processor.needs_browser_playback_transcode(preview_path)
+            ):
+                # A preview created before codec support existed is still
+                # unplayable; drop it so the new one can reuse the blob key.
+                self._delete_browser_previews(video_id)
+                preview_path = None
             if preview_path is None:
                 preview_path = self._create_browser_preview(video_id, source.source_path)
         return VideoSourceDTO(
@@ -1094,7 +1110,9 @@ class SqlVideoWorkspace:
         if storage_mode == "hardlink":
             staged = self._blobs.put_staging_hardlink(job_id=f"import{video_id}", source_path=source_path, content_type="application/octet-stream")
         elif self._media_preview_enabled and self._media_processor.needs_browser_playback_optimization(source_path):
-            with self._optimized_media_copy(video_id, source_path) as optimized:
+            # Only fix the container here; codec conversion must never replace
+            # the archived source, it belongs to the browser preview artifact.
+            with self._optimized_media_copy(video_id, source_path, transcode_incompatible=False) as optimized:
                 with optimized.open("rb") as stream:
                     staged = self._blobs.put_staging(job_id=f"import{video_id}", source=stream, content_type="application/octet-stream")
         else:
@@ -1103,30 +1121,53 @@ class SqlVideoWorkspace:
         return self._blobs.commit(staged, object_key=object_key)
 
     def _prepare_browser_preview(self, video_id: str, source_path: Path) -> None:
-        """在导入或下载期间预建有尾部索引或分片的 MP4 预览副本。"""
+        """在导入或下载期间预建有尾部索引或分片的 MP4 预览副本。
+
+        只做快速的无损重封装；编码转换可能耗时几十分钟，留给首次预览请求
+        按需完成，避免阻塞导入/下载。
+        """
         if not self._media_preview_enabled:
             return
         if not self._media_processor.needs_browser_playback_optimization(source_path):
             return
         with self._preview_lock(video_id):
-            self._create_browser_preview(video_id, source_path)
+            self._create_browser_preview(video_id, source_path, transcode_incompatible=False)
 
     @contextmanager
-    def _optimized_media_copy(self, video_id: str, source_path: Path) -> Iterator[Path]:
+    def _optimized_media_copy(
+        self,
+        video_id: str,
+        source_path: Path,
+        *,
+        transcode_incompatible: bool = True,
+    ) -> Iterator[Path]:
         """Optimize a private copy; never write through a source hard link."""
         staging_dir = self._cache_root / "preview-staging" / video_id
         staging_dir.mkdir(parents=True, exist_ok=True)
         preview_path = staging_dir / f".{uuid4().hex}.preview{source_path.suffix.lower()}"
         try:
             shutil.copyfile(source_path, preview_path)
-            self._media_processor.ensure_browser_playable_mp4(preview_path)
+            if transcode_incompatible:
+                self._media_processor.ensure_browser_playable_mp4(preview_path)
+            else:
+                self._media_processor.ensure_mp4_fast_start(preview_path)
             yield preview_path
         finally:
             preview_path.unlink(missing_ok=True)
 
-    def _create_browser_preview(self, video_id: str, source_path: Path) -> Path:
+    def _create_browser_preview(
+        self,
+        video_id: str,
+        source_path: Path,
+        *,
+        transcode_incompatible: bool = True,
+    ) -> Path:
         """Persist one preview and serve it directly from the object store."""
-        with self._optimized_media_copy(video_id, source_path) as preview_path:
+        with self._optimized_media_copy(
+            video_id,
+            source_path,
+            transcode_incompatible=transcode_incompatible,
+        ) as preview_path:
             reference = self._commit_browser_preview(video_id, preview_path)
         return self._blobs.read_path(reference)
 

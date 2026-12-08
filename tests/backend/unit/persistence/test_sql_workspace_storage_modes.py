@@ -81,7 +81,7 @@ class SqlWorkspaceStorageModeTests(unittest.TestCase):
                 preview_path.write_bytes(b"optimized preview")
                 return preview_path
 
-            media_processor.ensure_browser_playable_mp4.side_effect = remux
+            media_processor.ensure_mp4_fast_start.side_effect = remux
 
             workspace._import_paths("series-1", [source_path], storage_mode="hardlink")
 
@@ -90,7 +90,30 @@ class SqlWorkspaceStorageModeTests(unittest.TestCase):
             self.assertTrue(source_path.samefile(source_blob))
             self.assertEqual(source_path.read_bytes(), b"original video")
             self.assertEqual(preview_blob.read_bytes(), b"optimized preview")
-            media_processor.ensure_browser_playable_mp4.assert_called_once()
+            media_processor.ensure_mp4_fast_start.assert_called_once()
+            media_processor.ensure_browser_playable_mp4.assert_not_called()
+
+    def test_copy_import_never_transcodes_the_archived_source(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_path = root / "lesson.mp4"
+            source_path.write_bytes(b"original av1 video")
+            workspace, _, media_processor = self._workspace_with_media_processor(root)
+            media_processor.needs_browser_playback_optimization.return_value = True
+            media_processor.needs_browser_playback_transcode.return_value = True
+
+            def remux(preview_path: Path) -> Path:
+                preview_path.write_bytes(b"container-only remux")
+                return preview_path
+
+            media_processor.ensure_mp4_fast_start.side_effect = remux
+
+            workspace._import_paths("series-1", [source_path], storage_mode="copy")
+
+            source_blob = root / "blobs" / "objects" / "media" / "video-1" / "source.mp4"
+            self.assertEqual(source_blob.read_bytes(), b"container-only remux")
+            media_processor.ensure_browser_playable_mp4.assert_not_called()
+            self.assertFalse((root / "blobs" / "objects" / "artifacts").exists())
 
     def test_relink_updates_external_path_without_copying_video(self) -> None:
         with TemporaryDirectory() as temp_dir:

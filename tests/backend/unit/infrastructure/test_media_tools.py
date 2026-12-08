@@ -124,7 +124,13 @@ class FfmpegMediaProcessorTests(unittest.TestCase):
             video_path = Path(temp_dir) / "faststart.mp4"
             video_path.write_bytes(_mp4(b"ftyp", b"moov", b"mdat"))
 
-            with patch("backend.video_summary.infrastructure.media_tools.subprocess.run") as run:
+            with (
+                patch(
+                    "backend.video_summary.infrastructure.media_tools._probe_codecs_for_version",
+                    return_value=("h264", "aac"),
+                ),
+                patch("backend.video_summary.infrastructure.media_tools.subprocess.run") as run,
+            ):
                 result = FfmpegMediaProcessor().ensure_browser_playable_mp4(video_path)
 
         self.assertEqual(video_path, result)
@@ -143,7 +149,13 @@ class FfmpegMediaProcessorTests(unittest.TestCase):
             video_path = Path(temp_dir) / "tail-index.mp4"
             video_path.write_bytes(_mp4(b"ftyp", b"mdat", b"moov"))
 
-            with patch("backend.video_summary.infrastructure.media_tools.subprocess.run", fake_run):
+            with (
+                patch(
+                    "backend.video_summary.infrastructure.media_tools._probe_codecs_for_version",
+                    return_value=("h264", "aac"),
+                ),
+                patch("backend.video_summary.infrastructure.media_tools.subprocess.run", fake_run),
+            ):
                 result = FfmpegMediaProcessor().ensure_browser_playable_mp4(video_path)
 
             self.assertEqual(video_path, result)
@@ -166,10 +178,87 @@ class FfmpegMediaProcessorTests(unittest.TestCase):
             video_path = Path(temp_dir) / "fragmented.mp4"
             video_path.write_bytes(_mp4(b"ftyp", b"moov", b"moof", b"mdat"))
 
-            with patch("backend.video_summary.infrastructure.media_tools.subprocess.run", fake_run):
+            with (
+                patch(
+                    "backend.video_summary.infrastructure.media_tools._probe_codecs_for_version",
+                    return_value=("h264", "aac"),
+                ),
+                patch("backend.video_summary.infrastructure.media_tools.subprocess.run", fake_run),
+            ):
                 FfmpegMediaProcessor().ensure_browser_playable_mp4(video_path)
 
         self.assertEqual(1, len(run_calls))
+
+    def test_ensure_browser_playable_mp4_transcodes_av1_to_h264_aac(self) -> None:
+        run_calls: list[list[str]] = []
+
+        def fake_run(command: list[str], **kwargs: Any) -> CompletedProcess:
+            del kwargs
+            run_calls.append(command)
+            Path(command[-1]).write_bytes(_mp4(b"ftyp", b"moov", b"mdat"))
+            return CompletedProcess(args=[], returncode=0, stderr=b"")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "av1.mp4"
+            video_path.write_bytes(_mp4(b"ftyp", b"moov", b"mdat"))
+
+            with (
+                patch(
+                    "backend.video_summary.infrastructure.media_tools._probe_codecs_for_version",
+                    return_value=("av1", "aac"),
+                ),
+                patch("backend.video_summary.infrastructure.media_tools.subprocess.run", fake_run),
+            ):
+                result = FfmpegMediaProcessor().ensure_browser_playable_mp4(video_path)
+
+            self.assertEqual(video_path, result)
+            self.assertEqual(_mp4(b"ftyp", b"moov", b"mdat"), video_path.read_bytes())
+
+        command = run_calls[0]
+        self.assertEqual("libx264", command[command.index("-c:v") + 1])
+        self.assertEqual("aac", command[command.index("-c:a") + 1])
+        self.assertEqual("+faststart", command[command.index("-movflags") + 1])
+        self.assertNotIn("copy", command)
+
+    def test_needs_browser_playback_transcode_checks_video_and_audio_codecs(self) -> None:
+        cases = [
+            (("av1", "aac"), True),
+            (("h264", "ac3"), True),
+            (("h264", "aac"), False),
+            (("h264", None), False),
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "video.mp4"
+            video_path.write_bytes(b"video")
+            for (video_codec, audio_codec), expected in cases:
+                with patch(
+                    "backend.video_summary.infrastructure.media_tools._probe_codecs_for_version",
+                    return_value=(video_codec, audio_codec),
+                ):
+                    result = FfmpegMediaProcessor().needs_browser_playback_transcode(video_path)
+                self.assertIs(expected, result, (video_codec, audio_codec))
+
+    def test_needs_browser_playback_transcode_ignores_non_mp4_containers(self) -> None:
+        with patch("backend.video_summary.infrastructure.media_tools._probe_codecs_for_version") as probe:
+            result = FfmpegMediaProcessor().needs_browser_playback_transcode(Path("video.mkv"))
+        self.assertFalse(result)
+        probe.assert_not_called()
+
+    def test_probe_codecs_parses_ffprobe_json(self) -> None:
+        result = CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='{"streams": [{"codec_type": "video", "codec_name": "av1"}, '
+            '{"codec_type": "audio", "codec_name": "aac"}]}',
+            stderr="",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "probe.mp4"
+            video_path.write_bytes(b"video")
+            with patch("backend.video_summary.infrastructure.media_tools.subprocess.run", return_value=result):
+                codecs = FfmpegMediaProcessor()._probe_stream_codecs(video_path)
+
+        self.assertEqual(("av1", "aac"), codecs)
 
 
 def _mp4(*box_types: bytes) -> bytes:
