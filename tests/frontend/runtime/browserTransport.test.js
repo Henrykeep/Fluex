@@ -30,15 +30,12 @@ afterEach(() => {
 
 describe("without AbortSignal.any", () => {
   test("links caller and scope aborts onto a pending request", async () => {
-    let resolveFetch;
-    const fetchMock = vi.fn((url, init) => new Promise((resolve) => {
-      resolveFetch = () => resolve({ ok: true, url, init });
-    }));
+    const fetchMock = vi.fn(async (url) => new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const transport = createBrowserTransport();
     const controller = new AbortController();
 
-    const pending = transport.fetch("/api/health", { signal: controller.signal });
+    await transport.fetch("/api/health", { signal: controller.signal });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
     const { signal } = fetchMock.mock.calls[0][1];
     expect(signal).toBeInstanceOf(AbortSignal);
@@ -46,14 +43,12 @@ describe("without AbortSignal.any", () => {
 
     controller.abort();
     expect(signal.aborted).toBe(true);
-    resolveFetch();
-    await pending;
   });
 
   test("aborts a pending request when the transport is disposed", async () => {
     let resolveFetch;
     const fetchMock = vi.fn(() => new Promise((resolve) => {
-      resolveFetch = () => resolve({ ok: true });
+      resolveFetch = () => resolve(new Response("ok"));
     }));
     vi.stubGlobal("fetch", fetchMock);
     const transport = createBrowserTransport();
@@ -104,6 +99,87 @@ describe("without AbortSignal.any", () => {
     transport.fetch("/api/health", { signal: controller.signal });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
     expect(fetchInit.signal.aborted).toBe(true);
+  });
+});
+
+describe("abort link lifetime", () => {
+  test("releases the link once json() consumes the body", async () => {
+    const fetchMock = vi.fn(async () => new Response('{"ok":true}', {
+      headers: { "content-type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createBrowserTransport();
+    const controller = new AbortController();
+
+    const response = await transport.fetch("/api/health", { signal: controller.signal });
+    const { signal } = fetchMock.mock.calls[0][1];
+    await expect(response.json()).resolves.toEqual({ ok: true });
+
+    transport.dispose();
+    expect(signal.aborted).toBe(false);
+    controller.abort();
+    expect(signal.aborted).toBe(false);
+  });
+
+  test("releases the link once a streamed body completes", async () => {
+    const fetchMock = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("chunk"));
+        controller.close();
+      },
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createBrowserTransport();
+    const controller = new AbortController();
+
+    const response = await transport.fetch("/api/agent/chat/stream", { signal: controller.signal });
+    const { signal } = fetchMock.mock.calls[0][1];
+    const reader = response.body.getReader();
+    await reader.read();
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+
+    transport.dispose();
+    expect(signal.aborted).toBe(false);
+  });
+
+  test("keeps the link while the body is streaming and aborts it", async () => {
+    const fetchMock = vi.fn((url, init) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          init.signal.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")));
+        },
+      });
+      return Promise.resolve(new Response(stream));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createBrowserTransport();
+    const controller = new AbortController();
+
+    const response = await transport.fetch("/api/agent/chat/stream", { signal: controller.signal });
+    const { signal } = fetchMock.mock.calls[0][1];
+    const reader = response.body.getReader();
+    const pendingRead = reader.read();
+
+    transport.dispose();
+    expect(signal.aborted).toBe(true);
+    await expect(pendingRead).rejects.toThrow();
+  });
+
+  test("releases the link and cancels the body when the reader is canceled", async () => {
+    const cancel = vi.fn();
+    const fetchMock = vi.fn(async () => new Response(new ReadableStream({ cancel })));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createBrowserTransport();
+    const controller = new AbortController();
+
+    const response = await transport.fetch("/api/jobs/job-1/events", { signal: controller.signal });
+    const { signal } = fetchMock.mock.calls[0][1];
+    const reader = response.body.getReader();
+    await reader.cancel();
+
+    expect(cancel).toHaveBeenCalledOnce();
+    transport.dispose();
+    expect(signal.aborted).toBe(false);
   });
 });
 
