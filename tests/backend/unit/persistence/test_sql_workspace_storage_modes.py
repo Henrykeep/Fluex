@@ -76,6 +76,7 @@ class SqlWorkspaceStorageModeTests(unittest.TestCase):
             source_path.write_bytes(b"original video")
             workspace, _, media_processor = self._workspace_with_media_processor(root)
             media_processor.needs_browser_playback_optimization.return_value = True
+            media_processor.needs_browser_playback_transcode.return_value = False
 
             def remux(preview_path: Path) -> Path:
                 preview_path.write_bytes(b"optimized preview")
@@ -86,10 +87,12 @@ class SqlWorkspaceStorageModeTests(unittest.TestCase):
             workspace._import_paths("series-1", [source_path], storage_mode="hardlink")
 
             source_blob = root / "blobs" / "objects" / "media" / "video-1" / "source.mp4"
-            preview_blob = root / "blobs" / "objects" / "artifacts" / "video-1" / "browser_preview" / "preview.mp4"
+            preview_dir = root / "blobs" / "objects" / "artifacts" / "video-1" / "browser_preview"
+            preview_blobs = list(preview_dir.glob("*.mp4"))
             self.assertTrue(source_path.samefile(source_blob))
             self.assertEqual(source_path.read_bytes(), b"original video")
-            self.assertEqual(preview_blob.read_bytes(), b"optimized preview")
+            self.assertEqual(len(preview_blobs), 1)
+            self.assertEqual(preview_blobs[0].read_bytes(), b"optimized preview")
             media_processor.ensure_mp4_fast_start.assert_called_once()
             media_processor.ensure_browser_playable_mp4.assert_not_called()
 

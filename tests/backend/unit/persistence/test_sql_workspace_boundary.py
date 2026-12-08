@@ -158,14 +158,15 @@ class SqlVideoWorkspaceBoundaryTests(unittest.TestCase):
             source_type="bilibili",
         )
         workspace.get_video_source = Mock(return_value=source)
+        workspace._preview_lock = MagicMock()
         workspace._materialize_browser_preview = Mock(return_value=None)
-        workspace._create_browser_preview = Mock(return_value=Path("cache/previews/video-1/preview.mp4"))
+        workspace._create_browser_preview_locked = Mock(return_value=Path("cache/previews/video-1/preview.mp4"))
 
         preview = workspace.get_video_preview_source("series-1", "video-1")
 
         self.assertEqual(preview.source_path, Path("cache/previews/video-1/preview.mp4"))
         media_processor.needs_browser_playback_optimization.assert_called_once_with(source.source_path)
-        workspace._create_browser_preview.assert_called_once_with("video-1", source.source_path)
+        workspace._create_browser_preview_locked.assert_called_once_with("video-1", source.source_path)
 
     def test_preview_source_transcodes_when_codecs_are_not_browser_playable(self) -> None:
         media_processor = Mock()
@@ -189,13 +190,14 @@ class SqlVideoWorkspaceBoundaryTests(unittest.TestCase):
             source_type="bilibili",
         )
         workspace.get_video_source = Mock(return_value=source)
+        workspace._preview_lock = MagicMock()
         workspace._materialize_browser_preview = Mock(return_value=None)
-        workspace._create_browser_preview = Mock(return_value=Path("cache/previews/video-1/preview.mp4"))
+        workspace._create_browser_preview_locked = Mock(return_value=Path("cache/previews/video-1/preview.mp4"))
 
         preview = workspace.get_video_preview_source("series-1", "video-1")
 
         self.assertEqual(preview.source_path, Path("cache/previews/video-1/preview.mp4"))
-        workspace._create_browser_preview.assert_called_once_with("video-1", source.source_path)
+        workspace._create_browser_preview_locked.assert_called_once_with("video-1", source.source_path)
 
     def test_preview_source_reuses_a_compatible_derivative(self) -> None:
         media_processor = Mock()
@@ -220,13 +222,14 @@ class SqlVideoWorkspaceBoundaryTests(unittest.TestCase):
             source_type="bilibili",
         )
         workspace.get_video_source = Mock(return_value=source)
+        workspace._preview_lock = MagicMock()
         workspace._materialize_browser_preview = Mock(return_value=cached_preview)
-        workspace._create_browser_preview = Mock()
+        workspace._create_browser_preview_locked = Mock()
 
         preview = workspace.get_video_preview_source("series-1", "video-1")
 
         self.assertEqual(preview.source_path, cached_preview)
-        workspace._create_browser_preview.assert_not_called()
+        workspace._create_browser_preview_locked.assert_not_called()
 
     def test_preview_source_rebuilds_an_unplayable_cached_derivative(self) -> None:
         media_processor = Mock()
@@ -250,12 +253,13 @@ class SqlVideoWorkspaceBoundaryTests(unittest.TestCase):
             source_type="bilibili",
         )
         workspace.get_video_source = Mock(return_value=source)
+        workspace._preview_lock = MagicMock()
         workspace._materialize_browser_preview = Mock(return_value=Path("cache/previews/video-1/preview.mp4"))
-        workspace._create_browser_preview = Mock(return_value=Path("cache/previews/video-1/preview-v2.mp4"))
-        workspace._delete_browser_previews = Mock()
+        workspace._create_browser_preview_locked = Mock(return_value=Path("cache/previews/video-1/preview-v2.mp4"))
+        workspace._delete_browser_previews_locked = Mock()
 
         preview = workspace.get_video_preview_source("series-1", "video-1")
 
         self.assertEqual(preview.source_path, Path("cache/previews/video-1/preview-v2.mp4"))
-        workspace._delete_browser_previews.assert_called_once_with("video-1")
-        workspace._create_browser_preview.assert_called_once_with("video-1", source.source_path)
+        workspace._delete_browser_previews_locked.assert_called_once_with("video-1")
+        workspace._create_browser_preview_locked.assert_called_once_with("video-1", source.source_path)

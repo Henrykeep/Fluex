@@ -260,6 +260,41 @@ class FfmpegMediaProcessorTests(unittest.TestCase):
 
         self.assertEqual(("av1", "aac"), codecs)
 
+    def test_probe_codec_success_is_cached_per_file_version(self) -> None:
+        result = CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout='{"streams": [{"codec_type": "video", "codec_name": "h264"}]}',
+            stderr="",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "probe.mp4"
+            video_path.write_bytes(b"video")
+            with patch(
+                "backend.video_summary.infrastructure.media_tools.subprocess.run", return_value=result,
+            ) as run:
+                first = FfmpegMediaProcessor()._probe_stream_codecs(video_path)
+                second = FfmpegMediaProcessor()._probe_stream_codecs(video_path)
+
+        self.assertEqual(("h264", None), first)
+        self.assertEqual(("h264", None), second)
+        self.assertEqual(1, run.call_count)
+
+    def test_probe_codec_failures_are_retried_instead_of_cached(self) -> None:
+        failure = CompletedProcess(args=[], returncode=1, stdout="", stderr="boom")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "probe.mp4"
+            video_path.write_bytes(b"video")
+            with patch(
+                "backend.video_summary.infrastructure.media_tools.subprocess.run", return_value=failure,
+            ) as run:
+                first = FfmpegMediaProcessor()._probe_stream_codecs(video_path)
+                second = FfmpegMediaProcessor()._probe_stream_codecs(video_path)
+
+        self.assertEqual((None, None), first)
+        self.assertEqual((None, None), second)
+        self.assertEqual(2, run.call_count)
+
 
 def _mp4(*box_types: bytes) -> bytes:
     return b"".join((8).to_bytes(4, "big") + box_type for box_type in box_types)

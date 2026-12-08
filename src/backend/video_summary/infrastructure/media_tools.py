@@ -13,6 +13,7 @@ import json
 import logging
 import subprocess
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from backend.video_summary.generation.cancellation import GenerationCancellationContext, ProcessHandle
@@ -427,8 +428,20 @@ def _has_video_stream_for_version(path: str, _mtime_ns: int, _size: int) -> bool
     return FfmpegMediaProcessor._has_video_stream(Path(path))
 
 
-@lru_cache(maxsize=256)
-def _probe_codecs_for_version(path: str, _mtime_ns: int, _size: int) -> tuple[str | None, str | None]:
+# Success-only cache: probing is deterministic per path+mtime+size, but a
+# transient ffprobe failure must be retried on the next request instead of
+# being remembered as "no codecs" for the lifetime of the process.
+_CODEC_PROBE_CACHE: dict[tuple[str, int, int], tuple[str | None, str | None]] = {}
+_CODEC_PROBE_CACHE_LOCK = Lock()
+_CODEC_PROBE_CACHE_MAX = 256
+
+
+def _probe_codecs_for_version(path: str, mtime_ns: int, size: int) -> tuple[str | None, str | None]:
+    key = (path, mtime_ns, size)
+    with _CODEC_PROBE_CACHE_LOCK:
+        cached = _CODEC_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
     result = subprocess.run(
         [
             "ffprobe",
@@ -458,6 +471,11 @@ def _probe_codecs_for_version(path: str, _mtime_ns: int, _size: int) -> tuple[st
         return None, None
     video_codec = next((stream.get("codec_name") for stream in streams if stream.get("codec_type") == "video"), None)
     audio_codec = next((stream.get("codec_name") for stream in streams if stream.get("codec_type") == "audio"), None)
+    if video_codec is not None:
+        with _CODEC_PROBE_CACHE_LOCK:
+            if len(_CODEC_PROBE_CACHE) >= _CODEC_PROBE_CACHE_MAX:
+                _CODEC_PROBE_CACHE.clear()
+            _CODEC_PROBE_CACHE[key] = (video_codec, audio_codec)
     return video_codec, audio_codec
 
 
