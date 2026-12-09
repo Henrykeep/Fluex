@@ -158,7 +158,12 @@ def test_downloader_caps_height_when_requested(platform, monkeypatch, tmp_path):
     monkeypatch.setattr(downloader, "_run_process", run)
     if platform == "bilibili":
         downloader.download("BV1xx411c7mD", 1, tmp_path, _RecordingReporter())
-        assert formats == ["bv*[height<=?480]+ba/b[height<=?480]", "wv*+ba/w"]
+        assert formats == [
+            "bv*[height<=?480][vcodec^=avc]+ba[acodec^=mp4a]"
+            "/bv*[height<=?480][vcodec^=avc]+ba"
+            "/bv*[height<=?480]+ba/b[height<=?480]",
+            "wv*[vcodec^=avc]+ba[acodec^=mp4a]/wv*+ba/w",
+        ]
     else:
         downloader.download(_linked_video(), tmp_path, _RecordingReporter())
         assert formats == ["bv*[height<=?480]+ba/b[height<=?480]/wv*+ba/w"]
