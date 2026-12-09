@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { popScaleVariant, blurVariant } from "@alpha03123/vsummary-workspace-ui";
+import { popScaleVariant, blurVariant } from "@henrykeep/fluex-workspace-ui";
 import { Settings2, Cpu, Key, FileText, X, LoaderCircle, Download, Check, RefreshCw, HeartPulse, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
 import {
   WorkspaceProviderSelect,
@@ -11,7 +11,7 @@ import {
   WorkspaceSettingRow,
   WorkspaceTextInput,
   WorkspaceToggleSwitch,
-} from "@alpha03123/vsummary-workspace-ui";
+} from "@henrykeep/fluex-workspace-ui";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "../model/modelDownloadMessages";
 import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
 import { WorkspaceLegacyMigrationPanel } from "./WorkspaceLegacyMigrationPanel";

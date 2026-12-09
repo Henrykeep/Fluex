@@ -2,7 +2,7 @@ import "./polyfills";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
-import "@alpha03123/vsummary-workspace-ui/styles.css";
+import "@henrykeep/fluex-workspace-ui/styles.css";
 
 import "./styles.css";
 

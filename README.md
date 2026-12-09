@@ -193,7 +193,3 @@ Fluex 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接�
 - QQ 群：点击加入【Fluex 交流沟通群】：https://qm.qq.com/q/nxKBApDVF
 
 <img src="./assets/qq-group-qrcode.jpg" width="240" alt="Fluex 交流群二维码" />
-
-## 特别致谢
-
-- [Linux Do](https://linux.do)

@@ -1,4 +1,4 @@
-import {createBrowserTransport,createWorkspaceApi,createScopedStorage} from '@alpha03123/vsummary-workspace-ui';
+import {createBrowserTransport,createWorkspaceApi,createScopedStorage} from '@henrykeep/fluex-workspace-ui';
 import {createLocalWorkspaceApi} from '../api/localWorkspaceApi';
 import {createLocalWorkspaceEffects} from './model/LocalWorkspaceEffects';
 import {createLocalImportActions} from './model/localImportActions';

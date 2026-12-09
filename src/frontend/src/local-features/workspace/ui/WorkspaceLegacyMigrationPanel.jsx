@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, FolderOpen, HardDriveDownload, LoaderCircle, RefreshCw } from "lucide-react";
-import { WorkspaceMultiSelect, WorkspaceSettingRow, WorkspaceToggleSwitch } from "@alpha03123/vsummary-workspace-ui";
+import { WorkspaceMultiSelect, WorkspaceSettingRow, WorkspaceToggleSwitch } from "@henrykeep/fluex-workspace-ui";
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
 

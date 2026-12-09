@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import { useWorkspaceController } from "@alpha03123/vsummary-workspace-ui";
-import { buildWorkspacePageModel } from "@alpha03123/vsummary-workspace-ui";
-import { WorkspaceStateBlock } from "@alpha03123/vsummary-workspace-ui";
-import { WorkspaceVideoScopePane } from "@alpha03123/vsummary-workspace-ui";
-import { ChatDrawer } from "@alpha03123/vsummary-workspace-ui";
-import { WorkspaceGenerationOverlay } from "@alpha03123/vsummary-workspace-ui";
-import { isBilibiliInboxSeries } from "@alpha03123/vsummary-workspace-ui";
+import { useWorkspaceController } from "@henrykeep/fluex-workspace-ui";
+import { buildWorkspacePageModel } from "@henrykeep/fluex-workspace-ui";
+import { WorkspaceStateBlock } from "@henrykeep/fluex-workspace-ui";
+import { WorkspaceVideoScopePane } from "@henrykeep/fluex-workspace-ui";
+import { ChatDrawer } from "@henrykeep/fluex-workspace-ui";
+import { WorkspaceGenerationOverlay } from "@henrykeep/fluex-workspace-ui";
+import { isBilibiliInboxSeries } from "@henrykeep/fluex-workspace-ui";
 
 function parseBilibiliTarget(sourceUrl, tabId = null) {
   if (!sourceUrl) {

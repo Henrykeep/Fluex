@@ -345,7 +345,7 @@ class UpdaterTests(unittest.TestCase):
             self.assertFalse((root / "updater" / "transaction").exists())
 
     def test_github_download_candidates_fall_back_to_origin(self) -> None:
-        original = "https://github.com/alpha03123/vsummary/releases/download/v1/full.7z"
+        original = "https://github.com/Henrykeep/Fluex/releases/download/v1/full.7z"
 
         candidates = _candidate_locations(original, ("https://mirror-one.example/", "https://mirror-two.example/"))
 

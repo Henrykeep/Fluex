@@ -4,7 +4,7 @@ param(
     [string]$CpuEnvName = "vsummary-pack-cpu",
     [string]$GpuEnvName = "vsummary-pack-gpu",
     [string]$Version = "",
-    [string]$ReleaseBaseUrl = "https://github.com/alpha03123/vsummary/releases/latest/download",
+    [string]$ReleaseBaseUrl = "https://github.com/Henrykeep/Fluex/releases/latest/download",
     [string]$OutputRoot = "temp\packs",
     [switch]$ForceRuntime,
     [switch]$RefreshEnv,

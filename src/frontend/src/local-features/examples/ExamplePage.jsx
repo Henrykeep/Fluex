@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ExternalLink,Sparkles} from 'lucide-react';
-import {MindmapCanvas,WorkspaceMarkdownMessage} from '@alpha03123/vsummary-workspace-ui';
+import {MindmapCanvas,WorkspaceMarkdownMessage} from '@henrykeep/fluex-workspace-ui';
 import {formatDuration} from './ExampleCards';
 
 // Example data is bundled per video and only loaded when its page opens.

@@ -4,10 +4,10 @@ import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isVideoScopeMessage } from "@src/local-features/workspace/ui/WorkspaceVideoScopeEmbed";
-import { useWorkspaceController } from "@alpha03123/vsummary-workspace-ui";
+import { useWorkspaceController } from "@henrykeep/fluex-workspace-ui";
 import { createInitialWorkspaceState } from "@workspace/workspace/model/workspaceState";
 
-vi.mock("@alpha03123/vsummary-workspace-ui", async (importOriginal) => ({
+vi.mock("@henrykeep/fluex-workspace-ui", async (importOriginal) => ({
   ...(await importOriginal()),
   useWorkspaceController: vi.fn(),
   ChatDrawer: () => null,

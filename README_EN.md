@@ -165,7 +165,3 @@ See [docs/questions.md](docs/questions.md) (Chinese).
 ## Community
 
 Questions and feedback are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues). There is also a Chinese-language QQ group: https://qm.qq.com/q/nxKBApDVF
-
-## Acknowledgements
-
-- [Linux Do](https://linux.do)

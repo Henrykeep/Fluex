@@ -14,8 +14,8 @@ export default defineConfig({
     alias: {
       "@src": path.resolve(__dirname, "src"),
       "@workspace": path.resolve(__dirname, "packages/workspace-ui/src"),
-      "@alpha03123/vsummary-workspace-ui/styles.css": path.resolve(__dirname, "packages/workspace-ui/src/styles.css"),
-      "@alpha03123/vsummary-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
+      "@henrykeep/fluex-workspace-ui/styles.css": path.resolve(__dirname, "packages/workspace-ui/src/styles.css"),
+      "@henrykeep/fluex-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
       "@testing-library/react": path.resolve(__dirname, "node_modules/@testing-library/react"),
       react: path.resolve(__dirname, "node_modules/react"),
       "react-dom": path.resolve(__dirname, "node_modules/react-dom"),
@@ -75,7 +75,7 @@ export default defineConfig({
   test: {
     alias: {
       "@workspace": path.resolve(__dirname, "packages/workspace-ui/src"),
-      "@alpha03123/vsummary-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
+      "@henrykeep/fluex-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
     },
     environment: "jsdom",
     globals: true,

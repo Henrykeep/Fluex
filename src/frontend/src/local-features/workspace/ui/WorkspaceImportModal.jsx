@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Loader2, CheckCircle2, AlertCircle, FolderUp, Film, Search, QrCode } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { WorkspaceExpandableSelect,WorkspaceImportSelection,useWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
+import { WorkspaceExpandableSelect,WorkspaceImportSelection,useWorkspaceRuntime } from "@henrykeep/fluex-workspace-ui";
 
 function CookieStatusBadge({ status, message }) {
   const configured = status === "configured";

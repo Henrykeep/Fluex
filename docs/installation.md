@@ -7,7 +7,7 @@
 
 ### Windows 整合包
 
-整合包目前仅提供 Windows。下载 [GitHub Releases](https://github.com/alpha03123/vsummary/releases) 的 GPU 版，解压后配置模型供应商并双击 `start.bat`。
+整合包目前仅提供 Windows，发布后可从 [GitHub Releases](https://github.com/Henrykeep/Fluex/releases) 下载 GPU 版，解压后配置模型供应商并双击 `start.bat`。
 
 ### 源码版
 
@@ -103,8 +103,8 @@ brew install mysql@8.4 whisper-cpp ffmpeg node@22
 保留项目现有 Conda 环境的安装方式（Python 3.11）：
 
 ```bash
-git clone https://github.com/alpha03123/vsummary.git
-cd vsummary
+git clone https://github.com/Henrykeep/Fluex.git
+cd Fluex
 conda env create -f environment.cpu.yml
 conda activate vsummary
 python -m pip install --no-deps -r requirements.nodeps.txt

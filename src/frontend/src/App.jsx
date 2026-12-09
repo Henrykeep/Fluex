@@ -1,5 +1,5 @@
 import {lazy,Suspense,useEffect,useState} from 'react';
-import {WorkspaceProvider,WorkspaceApplication} from '@alpha03123/vsummary-workspace-ui';
+import {WorkspaceProvider,WorkspaceApplication} from '@henrykeep/fluex-workspace-ui';
 import {createLocalHost} from './local-features/workspace/localHost';
 import {WorkspaceVideoScopeEmbed} from './local-features/workspace/ui/WorkspaceVideoScopeEmbed';
 import {EXAMPLE_HASH_PREFIX} from './local-features/examples/ExampleCards';
