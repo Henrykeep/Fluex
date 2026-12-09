@@ -1,124 +1,76 @@
 <div align="center">
 
-<img src="./assets/logo.svg" width="128" alt="Fluex logo" />
+<img src="./assets/logo.svg" width="112" alt="Fluex" />
 
 # Fluex
 
-Turn long videos into a local knowledge base you can search and question.
+**Watch it once. Keep it forever.**
 
-[中文](README.md) | **English**
+`Local-first` · `Apache-2.0` · `Python 3.11` · `React 19`
 
-[![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=222)
-![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
-![License](https://img.shields.io/github/license/Henrykeep/Fluex?label=License)
+[中文](README.md)
 
 </div>
 
 ---
 
-## What is Fluex
+Fluex is not a video player with a summary button. It takes an imported video apart, organizes it, indexes it, and hands you reference material you can revisit: text with sources, chapters you can jump to, answers you can question, output you can take away.
 
-Fluex is a local-first video AI summarizer. After you import a video, it transcribes the audio and generates an AI overview, chapter notes, a mind map, knowledge cards and notes. You can ask questions about a single video or a whole series, turning long courses, talks, podcasts and meeting recordings into a searchable knowledge base.
+## How a video moves through Fluex
 
-Videos, transcripts, summaries and the search index stay on your machine by default. Nothing is uploaded anywhere except the requests sent to the model service you configure.
+| Stage | What happens | What you get |
+| --- | --- | --- |
+| Import | Local files or Bilibili / YouTube / Douyin links; Bilibili collections and QR login are supported, Douyin currently supports single videos | Media to process |
+| Transcribe | Local Faster-Whisper / whisper.cpp, or cloud Deepgram / Alibaba Cloud Bailian | Timestamped transcript |
+| Structure | AI overview, chapter notes, mind map, knowledge cards | Readable notes |
+| Index and ask | Questions across one video or a whole series | Answers with citations |
+| Export | One-click Markdown | Material you can take away |
 
-## Features
+## Where it runs
 
-- **Videos become a searchable knowledge base.** Imported videos are transcribed and organized into an overview, chapters and key takeaways. You can then ask questions about the content and export everything as Markdown.
-- **Series for courses and lectures.** Group related videos (courses, talks, podcasts, meeting recordings), process them in batch and look at the material as a whole.
-- **Deep reading of a single video.** Every video has its own workspace with the player, AI overview, chapter summaries, mind map, knowledge cards and notes.
-- **Jump straight to the source.** Click a chapter card or any transcript segment and the video seeks to that moment and starts playing.
-- **Chat with your videos.** Ask about one video or a whole series; answers are grounded in the transcripts, summaries, notes and cards already generated.
-- **Local or cloud transcription.** Use local Faster-Whisper or whisper.cpp, or a cloud provider such as Deepgram or Alibaba Cloud Bailian. Cloud ASR needs no local model download and no local GPU.
-- **Import from links.** Bilibili (including collections, with QR login), YouTube and Douyin links are supported. Douyin currently supports single videos only, not collections.
-- **Five UI themes.** Lumen, iOS, OpenAI, Claude and Notion, each with light, dark and system themes; the choice is saved on the current device.
-- **MCP workflow.** AI assistants can create and manage series, import local media or Bilibili links, track progress and export Markdown through MCP tools.
-- **Local first.** Videos, transcripts, summaries, notes and the search index stay in local folders. Nothing is uploaded anywhere except the requests sent to the model provider you configure.
+- **Web workspace** — the full multi-panel reading and editing interface, built for working through a course.
+- **Chrome side panel** — see the current Bilibili video's results without leaving the page.
+- **MCP** — let an AI assistant create series, import media, start processing and export Markdown.
 
-## Quick start
+## Design choices
 
-> The Windows CPU/GPU bundles are not published on this repository yet (GitHub Releases is currently empty). Please install from source below.
+- **Local first.** Videos, transcripts, summaries, notes and the index stay on your machine; the network is used only for the model service you configure, link imports, model downloads and update checks.
+- **Traceable citations.** Numbers in chapter notes and answers point to the source moment; click to return to it.
+- **Interchangeable transcription.** Local or cloud, depending on GPU, privacy and cost.
+- **Interchangeable interface.** Five themes — Lumen, iOS, OpenAI, Claude and Notion — with light, dark and system modes.
 
-### From source
+## Running it
 
-All setups create a Conda environment named `vsummary`. Full details, including model downloads and configuration, are in [docs/installation.md](docs/installation.md) (Chinese).
-
-**Windows + NVIDIA GPU**
-
-```powershell
-git clone https://github.com/Henrykeep/Fluex.git
-cd Fluex
-conda env create -f environment.yml
-conda activate vsummary
-python -m pip install --no-deps -r requirements.nodeps.txt
-cd src/frontend
-npm install
-cd ../..
-start.bat
-```
-
-**Windows + AMD GPU**: use `environment.cpu.yml` instead of `environment.yml`, and build a Vulkan `whisper-cli` from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for GPU transcription.
-
-**macOS / Apple Silicon** (transcription via whisper.cpp with Metal; Intel Macs are untested):
+Requirements: Python 3.11, Node.js 22.12+, MySQL 8.4. On Windows, the source install starts and manages its own private MySQL instance.
 
 ```bash
-brew install mysql@8.4 whisper-cpp ffmpeg node@22
 git clone https://github.com/Henrykeep/Fluex.git
 cd Fluex
-conda env create -f environment.cpu.yml
-conda activate vsummary
-python -m pip install --no-deps -r requirements.nodeps.txt
-cd src/frontend && npm ci && npm run build && cd ../..
-./start.command
 ```
 
-`start.command` starts a private MySQL instance, runs migrations and opens `http://127.0.0.1:4173`.
+Environment creation, dependencies, models and platform differences are covered in [docs/installation.md](docs/installation.md) (Chinese). When ready:
 
-### Windows bundle
+- Windows: run `start.bat`
+- macOS: run `./start.command`
 
-Once the bundles are published, download the CPU or GPU build from [GitHub Releases](https://github.com/Henrykeep/Fluex/releases), unzip it and run `start.bat`. MySQL, the browser extension and the Douyin parser are included. Then open the web UI and configure your model provider in the settings page.
+Open `http://127.0.0.1:4173` once the service is ready.
 
-### Cloud ASR (optional)
+> GitHub Releases is currently empty; the Windows bundle has not been published yet.
 
-If you do not want to download a local speech model, switch ASR to Deepgram (default `nova-3`) or Alibaba Cloud Bailian (`paraformer-v2`) in the settings page or `config/settings.toml`, and fill in the corresponding API key. See [Using cloud ASR](docs/installation.md#不想配置本地-asr) for details (Chinese).
+## Configuration and docs
 
-### MySQL for source installs
+- Model provider and API key: the in-app Settings page
+- Transcription, embedding and data directories: [docs/installation.md](docs/installation.md)
+- Browser extension: [docs/browser-extension.md](docs/browser-extension.md)
+- FAQ: [docs/questions.md](docs/questions.md)
 
-The source version needs a MySQL 8.4 runtime, but not a system service. `start.bat` looks for it in `VSUMMARY_MYSQL_HOME`, then `PATH`, then `%ProgramFiles%\MySQL`, and runs its own private instance on the loopback address. If auto-detection fails:
+## Built with
 
-```bat
-setx VSUMMARY_MYSQL_HOME "D:\tools\mysql-8.4.9-winx64"
-```
-
-### Douyin links
-
-Douyin links are parsed with [F2](https://github.com/Johnserf-Seed/f2) by default, because yt-dlp is often blocked there. The Windows bundle ships with F2; source installs get it from `requirements.nodeps.txt` (the `pip install --no-deps` step above). To switch back to yt-dlp, edit `config/settings.toml`:
-
-```toml
-[external_import.douyin]
-source = "ytdlp"   # default: "f2"
-```
-
-Either way, click "Get Cookie" in the import dialog and log in to Douyin first.
-
-## Browser extension
-
-In the Windows bundle the extension is in `extensions/bilibili-sidepanel`. Start Fluex, open `chrome://extensions`, enable developer mode, choose "Load unpacked" and select that folder. See the [extension guide](docs/browser-extension.md) (Chinese).
-
-## Data locations
-
-- `%LOCALAPPDATA%\VSummary\blobs/`: videos and binary artifacts. Set `VSUMMARY_DATA` to use a different data root.
-- `data/models/`: local model files.
-
-## FAQ
-
-See [docs/questions.md](docs/questions.md) (Chinese).
+Python 3.11 · React 19 · MySQL 8.4 · Faster-Whisper / whisper.cpp · Deepgram / Alibaba Cloud Bailian · MCP
 
 ## Feedback
 
-Questions and feedback are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues).
+Questions and suggestions are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues).
 
 ## License
 

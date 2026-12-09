@@ -263,3 +263,8 @@ OPENAI_MODEL=deepseek-v4-flash
 ```dotenv
 HF_ENDPOINT=https://hf-mirror.com
 ```
+
+## 数据目录
+
+- Windows 默认数据根目录（视频与二进制制品）：`%LOCALAPPDATA%\VSummary\blobs`；设置 `VSUMMARY_DATA` 可指定其他绝对路径。
+- 本地模型：`data/models/`。

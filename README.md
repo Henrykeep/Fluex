@@ -1,136 +1,77 @@
 <div align="center">
 
-<img src="./assets/logo.svg" width="128" alt="Fluex logo" />
+<img src="./assets/logo.svg" width="112" alt="Fluex" />
 
 # Fluex
 
-把视频变成可检索、可提问的本地知识库
+**视频看一遍，信息随时查。**
 
-**中文** | [English](README_EN.md)
+`本地优先` · `Apache-2.0` · `Python 3.11` · `React 19`
 
-[![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=222)
-![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
-![Deepgram](https://img.shields.io/badge/Deepgram-Cloud%20ASR-13EF93)
-![License](https://img.shields.io/github/license/Henrykeep/Fluex?label=License)
+[English](README_EN.md)
 
 </div>
 
 ---
 
-## Fluex 是什么
+Fluex 不是一个“视频播放器 + 摘要按钮”。它把导入的视频拆开、整理、建立索引，最后交给你一份可以反复查阅的资料：文字有出处，章节能跳转，问题能追问，结果能带走。
 
-Fluex 是一款本地优先的视频 AI 总结工具。导入视频后，它会自动完成语音转写，并生成 AI 概况、章节纪要、思维导图、知识卡片和笔记；你可以围绕单个视频或整个系列提问，把长课程、讲座、播客和会议录像变成可检索的知识库。
+## 处理流程
 
-视频、转写、摘要和知识索引默认保存在本机。除了调用你自己配置的模型服务外，内容不会上传到第三方平台。
+| 阶段 | 做什么 | 产出 |
+| --- | --- | --- |
+| 导入 | 本地文件，或 Bilibili / YouTube / 抖音链接；Bilibili 支持合集与扫码登录，抖音目前支持单个视频 | 待处理的媒体 |
+| 转写 | 本地 Faster-Whisper / whisper.cpp，或云端 Deepgram / 阿里云百炼 | 带时间点的文字稿 |
+| 结构化 | AI 概况、章节纪要、思维导图、知识卡片 | 可阅读的笔记 |
+| 索引与问答 | 在单个视频或整个系列范围内提问 | 带引用的回答 |
+| 导出 | 一键整理为 Markdown | 可带走的知识 |
 
-## 核心特性
+## 在哪些地方使用
 
-- **把视频变成知识库**：自动转写并整理出 AI 概况、章节纪要和关键结论，之后可以直接围绕内容提问，也可以一键导出 Markdown。
-- **按系列管理学习资料**：适合课程、讲座、播客、会议录像等成组视频。可以在一个系列里批量处理视频，并从系列视角理解整体内容。
-- **单视频深度阅读**：每个视频都有独立工作区，集中了原视频、AI 概况、章节摘要、思维导图、知识卡片和笔记，适合精读长视频。
-- **章节与转写一键跳转**：点击章节卡，或展开后的任意转写段落，视频会跳到对应时间并自动播放；问答中的编号引用同样可以跳转。
-- **围绕内容对话**：可以在单视频或整个系列范围内提问，回答基于已经整理好的转写、摘要、笔记和知识卡片。
-- **本地 / 云端转写任选**：支持本地 Faster-Whisper、whisper.cpp，也支持云端 Deepgram、阿里云百炼。云端 ASR 免下载本地模型、不依赖本机 GPU，配置 API Key 即可使用。
-- **多平台导入**：支持本地视频，以及 Bilibili（含合集，可使用扫码登录）、YouTube、抖音链接导入。抖音目前只支持单个视频，不支持合集。
-- **五套界面风格**：Lumen、iOS、OpenAI、Claude、Notion 五套完整设计，搭配浅色 / 深色 / 跟随系统主题，选择会保存在当前设备。
-- **MCP 自动化工作流**：通过 MCP 工具让 AI 助手创建和管理视频系列，导入本地媒体或 Bilibili 链接，跟踪处理进度，并导出 Markdown。
-- **本地优先**：原始视频、转写结果、摘要、笔记和知识索引都保存在本地目录；除了调用你配置的模型供应商外，不需要把视频上传到第三方平台。
+- **Web 工作区**：完整的多面板阅读与编辑界面，适合系统学习一门课程。
+- **Chrome 侧边栏**：在 Bilibili 视频页直接查看当前视频的整理结果。
+- **MCP**：让 AI 助手创建系列、导入媒体、发起处理并导出 Markdown。
 
-## 快速开始
+## 设计取向
 
-> Windows CPU / GPU 整合包尚未在本仓库发布（GitHub Releases 目前为空），请先按「从源码运行」安装。
+- **本地优先**：视频、文字稿、摘要、笔记和索引默认留在本机；联网仅用于你配置的模型服务、链接导入、模型下载与应用版本检查。
+- **引用可回溯**：章节与问答中的编号指向原视频时间点，点击即可回到出处。
+- **转写可替换**：本地和云端两条路线，按显卡、隐私和成本自由选择。
+- **界面可换**：Lumen、iOS、OpenAI、Claude、Notion 五套主题，支持浅色、深色与跟随系统。
 
-### 从源码运行
+## 运行
 
-完整的环境、硬件与模型配置说明见[安装文档](docs/installation.md)。
-
-**Windows + NVIDIA 显卡**
-
-```powershell
-git clone https://github.com/Henrykeep/Fluex.git
-cd Fluex
-conda env create -f environment.yml
-conda activate vsummary
-python -m pip install --no-deps -r requirements.nodeps.txt
-cd src/frontend
-npm install
-cd ../..
-start.bat
-```
-
-**Windows + AMD 显卡**：使用 `environment.cpu.yml` 创建环境，并为 GPU 转写编译 Vulkan 版 `whisper-cli`，详见[安装文档](docs/installation.md#windows--amd-显卡)。
-
-**macOS / Apple Silicon**（使用 whisper.cpp + Metal 转写）：
+要求：Python 3.11、Node.js 22.12+、MySQL 8.4。Windows 源码版会自行启动并管理私有 MySQL 实例。
 
 ```bash
-brew install mysql@8.4 whisper-cpp ffmpeg node@22
 git clone https://github.com/Henrykeep/Fluex.git
 cd Fluex
-conda env create -f environment.cpu.yml
-conda activate vsummary
-python -m pip install --no-deps -r requirements.nodeps.txt
-cd src/frontend && npm ci && npm run build && cd ../..
-./start.command
 ```
 
-`start.command` 会启动私有 MySQL 实例、执行数据库迁移并打开 `http://127.0.0.1:4173`。
+环境创建、依赖安装、模型下载和平台差异见 [安装文档](docs/installation.md)。准备好后：
 
-### Windows 整合包
+- Windows：运行 `start.bat`
+- macOS：运行 `./start.command`
 
-整合包发布后，可直接从 [GitHub Releases](https://github.com/Henrykeep/Fluex/releases) 下载 CPU / GPU 版本，解压运行 `start.bat` 即可。整合包内置 MySQL、浏览器插件和抖音解析组件，启动后在网页中配置模型供应商即可。
+服务就绪后打开 `http://127.0.0.1:4173`。
 
-### 云端 ASR（可选）
+> GitHub Releases 目前为空，Windows 整合包尚未发布。
 
-如果不想下载本地语音模型，可以在设置页或 `config/settings.toml` 中把 ASR 切换为 Deepgram（默认 `nova-3`）或阿里云百炼（`paraformer-v2`），并填入对应的 API Key。详细步骤见[不想配置本地 ASR](docs/installation.md#不想配置本地-asr)。
+## 配置与文档
 
-### 源码版 MySQL
+- 模型供应商与 API Key：应用内「设置」页面
+- 转写、Embedding、数据目录：[安装文档](docs/installation.md)
+- 浏览器插件安装：[插件文档](docs/browser-extension.md)
+- 常见问题：[docs/questions.md](docs/questions.md)
 
-源码版需要 MySQL 8.4 runtime，但不需要注册 Windows 服务。`start.bat` 会依次从 `VSUMMARY_MYSQL_HOME`、系统 `PATH`、`%ProgramFiles%\MySQL` 查找 MySQL，找到后由 Fluex 在本机回环地址启动私有实例并管理迁移。自动发现失败时，执行：
+## 技术构成
 
-```bat
-setx VSUMMARY_MYSQL_HOME "D:\tools\mysql-8.4.9-winx64"
-```
-
-### 抖音解析
-
-抖音链接默认用 [F2](https://github.com/Johnserf-Seed/f2) 解析和下载（yt-dlp 访问抖音经常被拒绝）。整合包已自带 F2；源码版装完依赖后还需要单独安装一次：
-
-```bat
-python -m pip install --no-deps -r requirements.nodeps.txt
-```
-
-不想安装 F2 时，可以在 `config/settings.toml` 里改回 yt-dlp：
-
-```toml
-[external_import.douyin]
-source = "ytdlp"   # 默认 "f2"
-```
-
-两种方式都需要先在导入界面完成 Cookie 登录。
-
-## 浏览器插件
-
-Fluex 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接在浏览器侧边栏中查看 AI 概况、章节、思维导图、知识卡片和笔记，并围绕当前视频提问。
-
-整合包解压后，插件位于 `extensions/bilibili-sidepanel`。启动 Fluex 后，在 Chrome 的扩展程序页面选择「加载已解压的扩展程序」，然后选中这个文件夹即可。
-
-- [浏览器插件安装与使用教程](docs/browser-extension.md)
-
-## 数据目录
-
-- `%LOCALAPPDATA%\VSummary\blobs/`：视频和二进制制品；设置 `VSUMMARY_DATA` 时使用指定的数据根目录
-- `data/models/`：本地模型文件
-
-## 常见问题
-
-常见问题见 [docs/questions.md](docs/questions.md)。
+Python 3.11 · React 19 · MySQL 8.4 · Faster-Whisper / whisper.cpp · Deepgram / 阿里云百炼 · MCP
 
 ## 反馈
 
-遇到问题或有功能建议，欢迎提交 [GitHub Issues](https://github.com/Henrykeep/Fluex/issues)。
+问题和建议请提交 [GitHub Issues](https://github.com/Henrykeep/Fluex/issues)。
 
 ## 许可证
 
-本项目使用 Apache License 2.0，详见 [LICENSE](LICENSE)。
+Apache License 2.0，见 [LICENSE](LICENSE)。
