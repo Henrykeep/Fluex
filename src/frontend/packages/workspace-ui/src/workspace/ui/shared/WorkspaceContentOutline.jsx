@@ -7,7 +7,7 @@ export function WorkspaceContentOutline({ label = "正文目录", items = [], ac
   const activeItem = items.find((item) => item.id === activeItemId) ?? items[0] ?? null;
 
   if (!items.length) {
-    return children;
+    return <div className="mx-auto w-full max-w-3xl">{children}</div>;
   }
 
   function selectItem(item) {
@@ -17,7 +17,10 @@ export function WorkspaceContentOutline({ label = "正文目录", items = [], ac
 
   return (
     <div className="@container w-full">
-      <div className="flex flex-col @[650px]:ml-auto @[650px]:grid @[650px]:max-w-[calc(48rem+10rem+10rem)] @[650px]:grid-cols-[minmax(0,48rem)_10rem] @[650px]:items-start @[650px]:gap-x-[clamp(2.5rem,8vw,10rem)] @[760px]:max-w-[calc(48rem+11rem+10rem)] @[760px]:grid-cols-[minmax(0,48rem)_11rem]">
+      {/* Three-column balanced grid: center the 48rem reading column in wide/fullscreen panes while
+          keeping the outline pinned to the right edge with at least a 2.5rem gap, and collapse the
+          left spacer to 0 in narrower split panes so the reading column isn't squeezed. */}
+      <div className="flex flex-col @[650px]:grid @[650px]:grid-cols-[minmax(0,1fr)_min(48rem,calc(100%_-_12.5rem))_minmax(12.5rem,1fr)] @[650px]:items-start @[760px]:grid-cols-[minmax(0,1fr)_min(48rem,calc(100%_-_13.5rem))_minmax(13.5rem,1fr)]">
         {/* The bar must match the button it wraps: stone-950 behind a stone-900 button showed the
             wrapper's padding as a black frame around the outline on phones. */}
         {/* --content-sticky-top: height of a sticky bar the parent pins above this content (the series
@@ -50,11 +53,11 @@ export function WorkspaceContentOutline({ label = "正文目录", items = [], ac
           </AnimatePresence>
         </div>
 
-        <aside className="hidden @[650px]:sticky @[650px]:top-[calc(var(--content-sticky-top,0px)+var(--content-sticky-gap,0px))] @[650px]:col-start-2 @[650px]:row-start-1 @[650px]:block @[650px]:max-h-[calc(100dvh-10rem-var(--content-sticky-top,0px)-var(--content-sticky-gap,0px))] @[650px]:overflow-y-auto @[650px]:pr-1">
+        <aside className="hidden @[650px]:sticky @[650px]:top-[calc(var(--content-sticky-top,0px)+var(--content-sticky-gap,0px))] @[650px]:col-start-3 @[650px]:row-start-1 @[650px]:block @[650px]:w-40 @[650px]:justify-self-end @[650px]:max-h-[calc(100dvh-10rem-var(--content-sticky-top,0px)-var(--content-sticky-gap,0px))] @[650px]:overflow-y-auto @[650px]:pr-1 @[760px]:w-44">
           <OutlineList label={label} items={items} activeItemId={activeItemId} onSelect={selectItem} />
         </aside>
 
-        <div className="min-w-0 max-w-3xl @[650px]:col-start-1 @[650px]:row-start-1">{children}</div>
+        <div className="mx-auto w-full min-w-0 max-w-3xl @[650px]:col-start-2 @[650px]:row-start-1 @[650px]:mx-0">{children}</div>
       </div>
     </div>
   );

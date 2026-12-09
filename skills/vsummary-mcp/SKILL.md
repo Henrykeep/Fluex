@@ -1,13 +1,13 @@
 ---
 name: vsummary-mcp
-description: Use when 使用 VSummary 本地 MCP 服务处理视频系列，包括创建 agent 管理的 series、导入 Bilibili、YouTube、抖音 URL 或本地视频/音频文件路径、启动概况或字幕处理、查询进度、导出 Markdown 或单视频 SRT 字幕，以及清理 MCP 创建的 series。
+description: Use when 使用 Fluex 本地 MCP 服务处理视频系列，包括创建 agent 管理的 series、导入 Bilibili、YouTube、抖音 URL 或本地视频/音频文件路径、启动概况或字幕处理、查询进度、导出 Markdown 或单视频 SRT 字幕，以及清理 MCP 创建的 series。
 ---
 
-# VSummary MCP
+# Fluex MCP
 
 ## 概览
 
-`vsummary-video-series` MCP server 是本地 VSummary 后端上的一层薄工具封装。使用时保持链路简单：创建或导入 series，添加 Bilibili、YouTube、抖音 URL 或本地媒体文件路径，启动处理，轮询状态，最后导出 Markdown 或单视频 SRT 字幕。
+`vsummary-video-series` MCP server 是本地 Fluex 后端上的一层薄工具封装。使用时保持链路简单：创建或导入 series，添加 Bilibili、YouTube、抖音 URL 或本地媒体文件路径，启动处理，轮询状态，最后导出 Markdown 或单视频 SRT 字幕。
 
 当用户明确要求测试或使用 MCP 时，不要绕过 MCP 直接调用后端 HTTP API。MCP server 内部会调用后端，所以日志里出现后端 URL 是正常的，但任务动作仍应通过 MCP tools 完成。
 
@@ -86,6 +86,6 @@ Linked 平台视频会先下载再生成。`yt-dlp` 下载期间，library 里�
 
 ## 后端假设
 
-MCP server 需要一个正在运行的 VSummary 后端，并读取 `VSUMMARY_BACKEND_URL`。默认值是 `http://127.0.0.1:8000`。本地开发中这个项目常用 `http://127.0.0.1:8001`。
+MCP server 需要一个正在运行的 Fluex 后端，并读取 `VSUMMARY_BACKEND_URL`。默认值是 `http://127.0.0.1:8000`。本地开发中这个项目常用 `http://127.0.0.1:8001`。
 
 在 Windows 上自行启动后端时，优先使用项目环境和 `start.bat` 的 PATH 形态：conda env 根目录、`Library\bin`、`Scripts` 都应在 `PATH` 前面，然后再启动 `backend.api.http.server`。

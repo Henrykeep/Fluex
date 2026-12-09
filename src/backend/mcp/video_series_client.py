@@ -20,7 +20,7 @@ EXPORT_RESOURCE_SCHEME = "vsummary://exports"
 
 
 class BackendApiError(RuntimeError):
-    """Error returned by the local VSummary backend."""
+    """Error returned by the local Fluex backend."""
 
     def __init__(self, status_code: int, detail: str) -> None:
         self.status_code = status_code
@@ -310,7 +310,7 @@ class VideoSeriesBackendClient:
                     "type": "resource_link",
                     "uri": export["resource_uri"],
                     "name": export["filename"],
-                    "description": f"VSummary {kind} export for series {series_id}",
+                    "description": f"Fluex {kind} export for series {series_id}",
                     "mimeType": "text/markdown",
                     "size": export["size"],
                 }
@@ -616,7 +616,7 @@ def _combined_export_markdown(
     kind: str,
     markdown_items: list[tuple[dict[str, Any], str]],
 ) -> str:
-    sections = [f"# VSummary export: {series_id}", "", f"- Kind: {kind}", ""]
+    sections = [f"# Fluex export: {series_id}", "", f"- Kind: {kind}", ""]
     for item, markdown in markdown_items:
         sections.extend(
             [

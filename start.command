@@ -105,12 +105,12 @@ for ((attempt=0; attempt<90; attempt++)); do
     exit 1
   fi
   if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-    echo "VSummary: http://127.0.0.1:$PORT — close this terminal or press Ctrl+C to stop."
+    echo "Fluex: http://127.0.0.1:$PORT — close this terminal or press Ctrl+C to stop."
     open "http://127.0.0.1:$PORT"
     wait "$SERVER_PID"
     exit $?
   fi
   sleep 1
 done
-echo "VSummary did not become ready; check the error above."
+echo "Fluex did not become ready; check the error above."
 exit 1

@@ -20,6 +20,11 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from backend.shared.filesystem import atomic_write_text
+from backend.shared.browser_runtime import (
+    BROWSER_LOGIN_UNAVAILABLE_MESSAGE,
+    find_browser_executable,
+)
+from backend.shared.cookie_header import normalize_cookie_header
 from backend.shared.ytdlp import parse_cookie_pairs, temporary_cookie_file, run_with_cookie_fallback, requires_cookie, request_sleep_flags, capped_format_selector
 from backend.shared.request_pacing import RequestPacer
 from backend.core.errors import UserVisibleError
@@ -74,13 +79,46 @@ YOUTUBE_PLATFORM = YtDlpPlatform(
     provider="youtube", display_name="YouTube", cookie_domain="youtube.com",
     login_url="https://accounts.google.com/ServiceLogin?service=youtube",
     cookie_env="YOUTUBE_COOKIE", browser_port=9224,
-    login_cookie_names=("SID", "SAPISID", "LOGIN_INFO"),
+    login_cookie_names=(
+        "SID", "__Secure-1PSID", "__Secure-3PSID",
+        "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID",
+        "LOGIN_INFO",
+    ),
 )
 DOUYIN_PLATFORM = YtDlpPlatform(
     provider="douyin", display_name="抖音", cookie_domain="douyin.com",
     login_url="https://www.douyin.com/", cookie_env="DOUYIN_COOKIE", browser_port=9225,
-    login_cookie_names=("sessionid", "sessionid_ss"),
+    login_cookie_names=("sessionid", "sessionid_ss", "sid_tt"),
 )
+
+
+def load_platform_cookie_header(root_dir: Path, platform: YtDlpPlatform) -> str:
+    """Read a platform cookie from the process environment or runtime .env."""
+    cookie = os.environ.get(platform.cookie_env, "").strip()
+    if cookie:
+        return cookie
+    return _read_dotenv_value(root_dir / ".env", platform.cookie_env)
+
+
+def has_platform_cookie(root_dir: Path, platform: YtDlpPlatform) -> bool:
+    """Return whether the saved cookie has a recognizable login field."""
+    return _has_login_cookie(
+        load_platform_cookie_header(root_dir, platform),
+        platform.login_cookie_names,
+    )
+
+
+def save_platform_cookie(root_dir: Path, platform: YtDlpPlatform, raw_cookie: str) -> str:
+    """Normalize, validate, and persist a platform cookie for server-side use."""
+    header = normalize_cookie_header(raw_cookie)
+    if not _has_login_cookie(header, platform.login_cookie_names):
+        required = "、".join(platform.login_cookie_names)
+        raise ExternalCookieInitError(
+            f"{platform.display_name} Cookie 缺少登录字段，需包含以下至少一项：{required}。"
+        )
+    _write_dotenv_value(root_dir / ".env", platform.cookie_env, header)
+    os.environ[platform.cookie_env] = header
+    return header
 
 
 class DrissionCookieInitializer:
@@ -484,7 +522,11 @@ def _create_drission_page(user_data_dir: str, browser_port: int) -> object:
         from DrissionPage import Chromium, ChromiumOptions
     except ImportError as error:
         raise ExternalCookieInitError("当前 Python 环境缺少 DrissionPage，请先安装项目依赖。") from error
+    browser_path = find_browser_executable()
+    if browser_path is None:
+        raise ExternalCookieInitError(BROWSER_LOGIN_UNAVAILABLE_MESSAGE)
     options = ChromiumOptions(read_file=False).set_local_port(browser_port).set_user_data_path(user_data_dir)
+    options.set_browser_path(browser_path)
     browser = Chromium(addr_or_opts=options)
     return _DrissionPageSession(browser, browser.latest_tab)
 
@@ -554,3 +596,16 @@ def _write_dotenv_value(dotenv_path: Path, key: str, value: str) -> None:
     next_lines = [line for line in lines if not line.startswith(f"{key}=")]
     next_lines.append(f"{key}={value}")
     atomic_write_text(dotenv_path, "\n".join(next_lines).rstrip() + "\n")
+
+
+def _read_dotenv_value(dotenv_path: Path, key: str) -> str:
+    if not dotenv_path.is_file():
+        return ""
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() == key:
+            return value.strip().strip('"').strip("'")
+    return ""

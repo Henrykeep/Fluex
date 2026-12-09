@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+from typing import Iterable
 import shutil
 from threading import Lock, Thread
 from typing import Callable, Literal
@@ -143,6 +144,13 @@ RAG_MODEL_SPECS: dict[str, RagModelSpec] = {
     ),
 }
 
+_STATIC_MODEL_METADATA: dict[str, dict[str, object]] = {
+    "reranker": {
+        "sources": {"hf": "BAAI/bge-reranker-base"},
+        "model_file": "onnx/model.onnx",
+    },
+}
+
 
 class RagModelManager:
     """RAG 模型的"是否下载 / 下载进度 / 启动下载"门面。
@@ -187,9 +195,10 @@ class RagModelManager:
         self._lock = Lock()
         self._active_keys: set[str] = set()
 
-    def list_models(self) -> list[RagModelStatus]:
-        """枚举所有 RAG 模型的状态快照（按 `RAG_MODEL_SPECS` 注册顺序）。"""
-        return [self.get_status(key) for key in RAG_MODEL_SPECS]
+    def list_models(self, keys: Iterable[str] | None = None) -> list[RagModelStatus]:
+        """枚举指定 RAG 模型的状态快照；默认按 `RAG_MODEL_SPECS` 注册顺序枚举全部。"""
+        selected_keys = tuple(RAG_MODEL_SPECS) if keys is None else tuple(keys)
+        return [self.get_status(key) for key in selected_keys]
 
     @property
     def progress_tracker(self) -> InMemoryProgressTracker:
@@ -274,7 +283,7 @@ class RagModelManager:
     def is_downloaded(self, key: str) -> bool:
         """判断指定模型是否已在本地某个候选目录里具备 `model_file`。"""
         spec = self._get_spec(key)
-        metadata = self._get_fastembed_metadata(spec)
+        metadata = self._static_metadata(spec) or self._get_fastembed_metadata(spec)
         model_file = _metadata_model_file(metadata)
         return any(
             _has_required_file(model_dir, model_file)
@@ -287,7 +296,7 @@ class RagModelManager:
         若全部候选目录均无 `model_file`，回退到第一个候选目录（供 FastEmbed 写入）。
         """
         spec = self._get_spec(key)
-        metadata = self._get_fastembed_metadata(spec)
+        metadata = self._static_metadata(spec) or self._get_fastembed_metadata(spec)
         model_file = _metadata_model_file(metadata)
         candidates = self._candidate_model_dirs(spec, metadata)
         for model_dir in candidates:
@@ -428,6 +437,11 @@ class RagModelManager:
     def _get_fastembed_metadata(self, spec: RagModelSpec) -> dict:
         """从 FastEmbed 的 `list_supported_models()` 中找出当前模型对应的元数据。"""
         return _fastembed_metadata(spec.model_name, spec.model_kind)
+
+    @staticmethod
+    def _static_metadata(spec: RagModelSpec) -> dict | None:
+        """返回无需导入 FastEmbed 的稳定元数据；未知模型返回 `None`。"""
+        return _STATIC_MODEL_METADATA.get(spec.key)
 
     def _candidate_model_dirs(self, spec: RagModelSpec, metadata: dict) -> list[Path]:
         """所有查找根目录下的候选模型目录，下载目录排在最前。"""

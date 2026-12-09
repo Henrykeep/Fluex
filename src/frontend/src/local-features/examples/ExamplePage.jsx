@@ -92,12 +92,12 @@ export default function ExamplePage({slug,onClose}){
  const openCitation=reference=>{setFocusSeconds(reference?.seconds??null);setTab('transcript');};
 
  return <main className="fixed inset-0 z-[70] overflow-y-auto bg-canvas text-strong" role="dialog" aria-modal="true" aria-label="示例">
-  <header className="sticky top-0 z-20 border-b border-line/80 bg-surface/85 backdrop-blur">
+  <header className="workspace-toolbar-surface sticky top-0 z-20 border-b border-line/80 backdrop-blur">
    <div className="mx-auto flex max-w-4xl items-center px-5 py-3">
     <button type="button" onClick={onClose} className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-subtle transition-colors hover:bg-soft hover:text-strong"><ArrowLeft size={16}/>返回</button>
    </div>
   </header>
-  <div className="mx-auto max-w-4xl px-5 pb-16 pt-8">
+   <div className="mx-auto max-w-4xl px-5 pb-20 pt-10 md:pt-14">
    {missing?<p className="text-sm text-faint">没有找到这个示例。</p>
    :!example?<p className="text-sm text-faint">正在加载示例…</p>
    :<>
@@ -105,7 +105,7 @@ export default function ExamplePage({slug,onClose}){
      <span className="rounded-full bg-softer/70 px-2.5 py-0.5 text-xs font-semibold text-subtle">示例</span>
      <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent"><Sparkles size={12}/>AI 生成</span>
     </div>
-    <h1 className="mt-3 text-2xl font-bold leading-snug">{example.title}</h1>
+     <h1 className="mt-5 font-display text-3xl font-semibold leading-tight tracking-[-0.035em] md:text-4xl">{example.title}</h1>
     <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-faint">
      <span>{formatDuration(example.duration_seconds)}</span>
      {example.source_url&&<a href={example.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-accent hover:underline">原视频<ExternalLink size={13}/></a>}

@@ -23,7 +23,7 @@ cd ../..
 start.bat
 ```
 
-源码版需要一个 MySQL 8.4 runtime，但不需要把它注册成 Windows 服务。`start.bat` 会优先使用 `VSUMMARY_MYSQL_HOME`，其次从系统 `PATH` 和 `%ProgramFiles%\MySQL` 自动发现；找到后由 VSummary 在 `127.0.0.1` 启动并管理私有实例。自动发现失败时，在终端执行以下命令，并重新打开终端：
+源码版需要一个 MySQL 8.4 runtime，但不需要把它注册成 Windows 服务。`start.bat` 会优先使用 `VSUMMARY_MYSQL_HOME`，其次从系统 `PATH` 和 `%ProgramFiles%\MySQL` 自动发现；找到后由 Fluex 在 `127.0.0.1` 启动并管理私有实例。自动发现失败时，在终端执行以下命令，并重新打开终端：
 
 ```bat
 setx VSUMMARY_MYSQL_HOME "D:\tools\mysql-8.4.9-winx64"
@@ -131,7 +131,7 @@ cd ../..
 ```
 
 `start.command` 优先使用项目 `.venv`，否则查找名为 `vsummary` 的 Conda 环境。
-它启动 VSummary 专用的 MySQL、执行数据库迁移，然后在服务就绪后打开
+它启动 Fluex 专用的 MySQL、执行数据库迁移，然后在服务就绪后打开
 `http://127.0.0.1:4173`。前端由同一个服务提供，不需要另开 Vite。
 退出时在启动终端按 `Ctrl+C`，数据库也会正常停止。不要为本应用运行
 `brew services start mysql@8.4`；应用管理自己的实例，不使用 Homebrew 的共享数据库。
@@ -218,6 +218,24 @@ DEEPGRAM_API_KEY=你的_Deepgram_API_Key
 ```
 
 2C4G 服务器可以只配置云端 ASR 来完成转写，但 ffmpeg、LLM 服务和其他运行前提不变。
+
+## 云端 Embedding（可选）
+
+如果中转站支持 OpenAI-compatible `/v1/embeddings`，可在设置页把“Embedding 提供方”切到“云端 OpenAI-compatible”。云端模式不导入、不初始化、不常驻 FastEmbed，能显著降低 2C4G 服务器的模型内存占用。
+
+```toml
+[agent_retrieval]
+embedding_provider = "openai_compatible"
+embedding_model = "你的 embedding 模型"
+embedding_endpoint = "https://example.com/v1/embeddings"
+embedding_dimensions = 1536
+```
+
+```dotenv
+EMBEDDING_API_KEY=你的 Embedding API Key
+```
+
+`embedding_endpoint` 必须是完整的 embeddings 请求地址，例如 `https://host/v1/embeddings`。切换 provider、模型、地址或维度后会自动排队全量重建 RAG 索引；重建完成前旧向量不会被当作新配置可用。云端 Key 独立于 `OPENAI_API_KEY`、ASR Key，不会互相覆盖。
 
 ## whisper.cpp 模型
 

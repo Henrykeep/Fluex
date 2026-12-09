@@ -167,6 +167,12 @@ class WorkspaceSettingsResponse(BaseModel):
     has_asr_api_key: bool
     asr_api_key_masked: str
     rag_embedding_device: str
+    rag_embedding_provider: Literal["fastembed", "openai_compatible"]
+    rag_embedding_model: str
+    rag_embedding_endpoint: str = ""
+    rag_embedding_dimensions: int | None = Field(default=None, ge=1)
+    has_rag_embedding_api_key: bool = False
+    rag_embedding_api_key_masked: str = ""
     rag_max_hits: int
     rag_rerank_enabled: bool
     window_tokens: int
@@ -226,6 +232,11 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     asr_base_url: str = "https://dashscope.aliyuncs.com"
     asr_api_key: str | None = None
     rag_embedding_device: str
+    rag_embedding_provider: Literal["fastembed", "openai_compatible"] = "fastembed"
+    rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    rag_embedding_endpoint: str = ""
+    rag_embedding_dimensions: int | None = Field(default=None, ge=1)
+    rag_embedding_api_key: str | None = None
     rag_max_hits: int
     rag_rerank_enabled: bool
     window_tokens: int
@@ -346,6 +357,40 @@ class TestAsrSettingsRequest(BaseModel):
     asr_cloud_model: str = "paraformer-v2"
     asr_base_url: str = "https://dashscope.aliyuncs.com"
     asr_api_key: str | None = None
+
+
+class TestEmbeddingSettingsRequest(BaseModel):
+    """测试云端 Embedding provider 连通性的请求体；草稿不落盘。"""
+
+    rag_embedding_provider: Literal["fastembed", "openai_compatible"] = "fastembed"
+    rag_embedding_model: str
+    rag_embedding_endpoint: str = ""
+    rag_embedding_dimensions: int | None = Field(default=None, ge=1)
+    rag_embedding_api_key: str | None = None
+
+
+class DiscoverEmbeddingModelsRequest(BaseModel):
+    """拉取云端 Embedding 可用模型的请求体；草稿不落盘。"""
+
+    rag_embedding_provider: Literal["fastembed", "openai_compatible"] = "openai_compatible"
+    rag_embedding_endpoint: str
+    rag_embedding_api_key: str | None = None
+
+
+class EmbeddingModelInfoResponse(BaseModel):
+    """单个云端 Embedding 模型的元数据。"""
+
+    id: str
+    kind: str = ""
+    default_dimensions: int | None = None
+    supported_dimensions: list[int] = Field(default_factory=list)
+    owned_by: str = ""
+
+
+class EmbeddingModelsResponse(BaseModel):
+    """云端 Embedding 模型发现结果。"""
+
+    models: list[EmbeddingModelInfoResponse]
 
 
 class UpdateProviderSettingsRequest(BaseModel):

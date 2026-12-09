@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { BACKEND_HEALTH_RETRY_DELAY_MS } from "./workspaceControllerConstants";
+import { resolveWorkspaceDarkMode } from "./workspaceAppearance";
 import {
   buildSeriesGenerationTaskKey,
   buildVideoGenerationTaskKey,
@@ -223,7 +224,11 @@ function useWorkspaceDataEffects(state, dispatch) {
     }
     // "system" follows the OS setting and keeps following it while the page is open.
     const systemDark = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-    const applyTheme = () => root.classList.toggle("dark", state.ui.theme === "dark" || (state.ui.theme === "system" && Boolean(systemDark?.matches)));
+    const applyTheme = () => {
+      const dark = resolveWorkspaceDarkMode(root.dataset.workspaceAppearance, state.ui.theme, systemDark?.matches);
+      root.classList.toggle("dark", dark);
+      root.style.colorScheme = dark ? "dark" : "light";
+    };
     applyTheme();
     root.dataset.workspaceThemeReady = "true";
     if (state.ui.theme === "system") systemDark?.addEventListener("change", applyTheme);

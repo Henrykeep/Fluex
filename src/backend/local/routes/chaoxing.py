@@ -21,6 +21,15 @@ class ChaoxingStatusResponse(BaseModel):
     initialized: bool
 
 
+class ChaoxingCookieLoginRequest(BaseModel):
+    cookie: str
+
+
+class ChaoxingCookieLoginResponse(BaseModel):
+    initialized: bool
+    message: str
+
+
 class ChaoxingCourseResponse(BaseModel):
     course_key: str
     title: str
@@ -68,6 +77,24 @@ async def init_chaoxing(chaoxing_importer: ChaoxingImporterDep) -> ChaoxingStatu
     except (ChaoxingInitCancelled, RuntimeError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return ChaoxingStatusResponse(initialized=await asyncio.to_thread(chaoxing_importer.is_initialized))
+
+
+@router.post("/api/linked/chaoxing/cookie", response_model=ChaoxingCookieLoginResponse)
+async def login_chaoxing_with_cookie(
+    request: ChaoxingCookieLoginRequest,
+    chaoxing_importer: ChaoxingImporterDep,
+) -> ChaoxingCookieLoginResponse:
+    try:
+        await asyncio.to_thread(chaoxing_importer.init_with_cookie, request.cookie)
+        initialized = await asyncio.to_thread(chaoxing_importer.is_initialized)
+    except (ValueError, RuntimeError, OSError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if not initialized:
+        raise HTTPException(
+            status_code=409,
+            detail="Cookie 已写入，但超星未确认登录，请重新复制最新的 Cookie。",
+        )
+    return ChaoxingCookieLoginResponse(initialized=True, message="超星登录成功，Cookie 已写入服务器")
 
 
 @router.post("/api/linked/chaoxing/init/cancel")

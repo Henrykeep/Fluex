@@ -31,7 +31,7 @@ def save_local_mysql_password(path: Path, password: str) -> None:
     if sys.platform == "darwin":
         _keychain_password(path, password)
         # This file is only a reference; the password stays in the login keychain.
-        atomic_write_text(path, "VSummary MySQL login keychain credential\n")
+        atomic_write_text(path, "Fluex MySQL login keychain credential\n")
         return
     encrypted = _protect(password.encode("utf-8"))
     atomic_write_text(path, base64.b64encode(encrypted).decode("ascii") + "\n")
@@ -98,7 +98,7 @@ def _keychain_password(path: Path, password: str | None = None) -> str:
 
 def _check_keychain_status(status: int) -> None:
     if status != 0:
-        raise LocalCredentialError(f"Cannot access the VSummary MySQL password in the macOS login keychain (status {status}).")
+        raise LocalCredentialError(f"Cannot access the Fluex MySQL password in the macOS login keychain (status {status}).")
 
 
 def _protect(value: bytes) -> bytes:
@@ -108,7 +108,7 @@ def _protect(value: bytes) -> bytes:
     result = _DataBlob()
     if not ctypes.windll.crypt32.CryptProtectData(
         ctypes.byref(source),
-        "VSummary local MySQL password",
+        "Fluex local MySQL password",
         None,
         None,
         None,

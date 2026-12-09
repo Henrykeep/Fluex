@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="./assets/logo.svg" width="128" alt="vsummary logo" />
+<img src="./assets/logo.svg" width="128" alt="Fluex logo" />
 
-# vsummary
+# Fluex
 
 Turn long videos into chapter notes you can search and ask questions about, on your own machine.
 
@@ -21,7 +21,7 @@ Turn long videos into chapter notes you can search and ask questions about, on y
 
 Don't want to install anything? [vsummary.net](https://vsummary.net/g/readme-en) runs the same tool in the browser, with a free daily quota. The hosted UI is in Chinese and it is still an early build.
 
-If vsummary saves you some time, a ⭐ **Star** helps a lot. The project is maintained by one person.
+If Fluex saves you some time, a ⭐ **Star** helps a lot. The project is maintained by one person.
 
 <a href="https://vsummary.net/g/readme-en"><img src="./assets/showcase-home.png" width="860" alt="vsummary.net home page" /></a>
 
@@ -144,7 +144,7 @@ Either way, click "Get Cookie" in the import dialog and log in to Douyin first.
 
 ## Browser extension
 
-In the Windows bundle the extension is in `extensions/bilibili-sidepanel`. Start vsummary, open `chrome://extensions`, enable developer mode, choose "Load unpacked" and select that folder. See the [extension guide](docs/browser-extension.md) (Chinese).
+In the Windows bundle the extension is in `extensions/bilibili-sidepanel`. Start Fluex, open `chrome://extensions`, enable developer mode, choose "Load unpacked" and select that folder. See the [extension guide](docs/browser-extension.md) (Chinese).
 
 ## Data locations
 
@@ -159,7 +159,7 @@ See [docs/questions.md](docs/questions.md) (Chinese).
 ## Star history
 
 <a href="https://star-history.com/#alpha03123/vsummary&Date">
-  <img src="https://api.star-history.com/svg?repos=alpha03123/vsummary&type=Date" width="600" alt="vsummary star history" />
+  <img src="https://api.star-history.com/svg?repos=alpha03123/vsummary&type=Date" width="600" alt="Fluex star history" />
 </a>
 
 ## Community

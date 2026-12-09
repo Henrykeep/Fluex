@@ -159,16 +159,16 @@ export function WorkspaceVideoScopeEmbed() {
   }, [controller, error?.key, target]);
 
   if (error && error.key === target?.key) {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="无法打开视频工作区" description={error.message} dashed />;
+    return <WorkspaceStateBlock eyebrow="Fluex" title="无法打开视频工作区" description={error.message} dashed />;
   }
   if (!target || !target.bvid) {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="当前页面不支持" description="请在 Bilibili 视频播放页打开此侧边栏。" dashed />;
+    return <WorkspaceStateBlock eyebrow="Fluex" title="当前页面不支持" description="请在 Bilibili 视频播放页打开此侧边栏。" dashed />;
   }
   const selectedVideoMatchesTarget =
     page.shell.selectedVideo?.sourceId === target.bvid &&
     page.shell.selectedVideo?.itemIndex === target.page;
   if (!page.shell.activeSeries || !selectedVideoMatchesTarget || page.shell.selectedContextType !== "video") {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="正在打开视频工作区" description="正在定位当前 Bilibili 视频。" loading />;
+    return <WorkspaceStateBlock eyebrow="Fluex" title="正在打开视频工作区" description="正在定位当前 Bilibili 视频。" loading />;
   }
 
   const chatPanelProps = {

@@ -1,5 +1,3 @@
-
-
 import {defaultLocalUiSettings} from "./localUiSettings";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "./modelDownloadMessages";
 import {normalizeUiSettings} from "./localUiNormalizer";
@@ -14,6 +12,7 @@ const DEBOUNCED_WORKSPACE_SETTING_KEYS = new Set([
   "windowTokens",
   "ragMaxHits",
 ]);
+const EMBEDDING_TEXT_SETTING_KEYS = new Set(["ragEmbeddingModel", "ragEmbeddingEndpoint"]);
 const ASR_MODEL_RELOAD_KEYS = new Set(["asrProvider", "asrModelQuality", "transcriptionMode"]);
 const ASR_PROVIDER_DEFAULTS = {
   aliyun_bailian: {
@@ -31,6 +30,8 @@ const HUGGINGFACE_OFFICIAL_ENDPOINT = "https://huggingface.co";
 
 let pendingSettingsSaveTimer = null;
 let workspaceSettingsSaveSeq = 0;
+let embeddingSettingsSaveInFlight = null;
+let queuedEmbeddingSettingsSave = null;
 
 function isCompletedDownloadStatus(payload) {
   return payload?.status === "completed" || payload?.downloaded === true;
@@ -61,6 +62,7 @@ async function switchCloudAsrProvider({ state, dispatch, updateWorkspaceSettings
     asrProvider: value,
     ...defaults,
     asrApiKey: "",
+    asrApiKeyDirty: false,
     hasAsrApiKey: false,
     asrApiKeyMasked: "",
   });
@@ -73,6 +75,7 @@ async function switchCloudAsrProvider({ state, dispatch, updateWorkspaceSettings
         ...nextUi,
         ...savedSettings,
         asrApiKey: "",
+        asrApiKeyDirty: false,
       },
     });
   } catch (error) {
@@ -83,12 +86,38 @@ async function switchCloudAsrProvider({ state, dispatch, updateWorkspaceSettings
   }
 }
 
+async function switchEmbeddingProvider({ state, dispatch, updateWorkspaceSettings }, value) {
+  if (pendingSettingsSaveTimer != null) {
+    window.clearTimeout(pendingSettingsSaveTimer);
+    pendingSettingsSaveTimer = null;
+  }
+  const normalizedValue = value === "openai_compatible" ? "openai_compatible" : "fastembed";
+  workspaceSettingsSaveSeq += 1;
+  const nextUi = normalizeUiSettings({
+    ...state.ui,
+    ragEmbeddingProvider: normalizedValue,
+    ragEmbeddingModel: normalizedValue === "openai_compatible" ? "" : "BAAI/bge-small-zh-v1.5",
+    ragEmbeddingEndpoint: "",
+    ragEmbeddingDimensions: null,
+    ragEmbeddingApiKey: "",
+  });
+  dispatch({ type: "workspace_settings_loaded", settings: nextUi });
+  if (normalizedValue === "fastembed") {
+    try {
+      const savedSettings = await updateWorkspaceSettings(nextUi);
+      dispatch({ type: "workspace_settings_loaded", settings: { ...nextUi, ...savedSettings, ragEmbeddingApiKey: "" } });
+    } catch (error) {
+      dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "Embedding 设置保存失败" });
+    }
+  }
+}
+
 function scheduleFailureClear(dispatch, action) {
   window.setTimeout(() => dispatch(action), DOWNLOAD_FAILURE_VISIBLE_MS);
 }
 
 export function createWorkspaceSettingsActions({ state, dispatch, api, coreApi }) {
-const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,testAsrSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
+const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,discoverEmbeddingModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,testAsrSettings,testEmbeddingSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
 const {subscribeDurableJobProgress}=coreApi;
 const resetUiSettings=()=>({...defaultLocalUiSettings});
   const currentAsrProvider = () => state.ui.asrProvider || "faster_whisper";
@@ -130,6 +159,22 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       dispatch({ type: "workspace_setting_edited", key, value });
       return;
     }
+    if (EMBEDDING_TEXT_SETTING_KEYS.has(key)) {
+      dispatch({ type: "workspace_setting_edited", key, value });
+      return;
+    }
+    if (key === "ragEmbeddingProvider") {
+      return switchEmbeddingProvider({ state, dispatch, updateWorkspaceSettings }, value);
+    }
+    if (key === "ragEmbeddingDimensions") {
+      const dimensions = Number.parseInt(value, 10);
+      dispatch({ type: "workspace_setting_edited", key: "ragEmbeddingDimensions", value: Number.isInteger(dimensions) && dimensions > 0 ? dimensions : null });
+      return;
+    }
+    if (key === "ragEmbeddingApiKey") {
+      dispatch({ type: "workspace_setting_edited", key, value });
+      return;
+    }
 
     if (key === "asrProvider" && value === "faster_whisper" && state.ui.runtimeCapabilities?.fasterWhisperAvailable === false) {
       dispatch({ type: "load_failed", message: state.ui.runtimeCapabilities.unavailableReason });
@@ -148,6 +193,9 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       ...state.ui,
       [key]: value,
     });
+    if (key === "asrApiKey") {
+      nextUi = { ...nextUi, asrApiKeyDirty: true };
+    }
     if (key === "asrProvider" && value !== "aliyun_bailian") {
       try {
         const models = await loadFasterWhisperModels(value);
@@ -170,7 +218,6 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     if (key === "openaiApiKey" || key === "asrApiKey") {
       return;
     }
-
     async function persistWorkspaceSettings(targetUi, reloadAsrModels) {
       const saveSeq = ++workspaceSettingsSaveSeq;
       try {
@@ -271,6 +318,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           ...nextUi,
           ...savedSettings,
           asrApiKey: "",
+          asrApiKeyDirty: false,
         },
       });
     } catch (error) {
@@ -278,6 +326,98 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         type: "load_failed",
         message: error instanceof Error ? error.message : "ASR 设置保存失败",
       });
+    }
+  }
+
+  async function onClearAsrApiKey() {
+    const nextUi = normalizeUiSettings({
+      ...state.ui,
+      asrApiKey: "",
+      asrApiKeyDirty: true,
+    });
+    dispatch({ type: "workspace_settings_loaded", settings: nextUi });
+    try {
+      const savedSettings = await updateWorkspaceSettings(nextUi);
+      dispatch({
+        type: "workspace_settings_loaded",
+        settings: {
+          ...nextUi,
+          ...savedSettings,
+          asrApiKey: "",
+          asrApiKeyDirty: false,
+        },
+      });
+    } catch (error) {
+      dispatch({
+        type: "load_failed",
+        message: error instanceof Error ? error.message : "ASR API Key 删除失败",
+      });
+    }
+  }
+
+  async function onSaveEmbeddingSettings() {
+    const sourceState = this?.ui ? this : state;
+    const nextUi = normalizeUiSettings(sourceState.ui);
+    const validationMessage = validateEmbeddingSettings(nextUi);
+    if (validationMessage) {
+      dispatch({ type: "load_failed", message: validationMessage });
+      return;
+    }
+    const snapshot = JSON.stringify(nextUi);
+    if (embeddingSettingsSaveInFlight) {
+      if (snapshot === embeddingSettingsSaveInFlight.snapshot) {
+        return embeddingSettingsSaveInFlight.promise;
+      }
+      workspaceSettingsSaveSeq += 1;
+      queuedEmbeddingSettingsSave = snapshot;
+      return embeddingSettingsSaveInFlight.promise.then(() => {
+        if (queuedEmbeddingSettingsSave !== snapshot) return;
+        queuedEmbeddingSettingsSave = null;
+        return onSaveEmbeddingSettings.call(sourceState);
+      });
+    }
+
+    const savePromise = (async () => {
+      const saveSeq = ++workspaceSettingsSaveSeq;
+      try {
+        const savedSettings = await updateWorkspaceSettings(nextUi);
+        if (saveSeq !== workspaceSettingsSaveSeq) {
+          return;
+        }
+        dispatch({
+          type: "workspace_settings_loaded",
+          settings: {
+            ...nextUi,
+            ...savedSettings,
+            ragEmbeddingApiKey: "",
+          },
+        });
+        try {
+          const models = await loadRagModels();
+          dispatch({ type: "rag_models_loaded", models });
+        } catch (error) {
+          dispatch({
+            type: "load_failed",
+            message: error instanceof Error ? error.message : "RAG 模型列表加载失败",
+          });
+        }
+      } catch (error) {
+        if (saveSeq !== workspaceSettingsSaveSeq) {
+          return;
+        }
+        dispatch({
+          type: "load_failed",
+          message: error instanceof Error ? error.message : "Embedding 设置保存失败",
+        });
+      }
+    })();
+    embeddingSettingsSaveInFlight = { snapshot, promise: savePromise };
+    try {
+      return await savePromise;
+    } finally {
+      if (embeddingSettingsSaveInFlight?.promise === savePromise) {
+        embeddingSettingsSaveInFlight = null;
+      }
     }
   }
 
@@ -289,6 +429,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         settings: {
           ...state.ui,
           asrApiKey,
+          asrApiKeyDirty: false,
         },
       });
       return asrApiKey;
@@ -368,6 +509,32 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     }
   }
 
+  async function onDiscoverEmbeddingModels() {
+    const nextUi = normalizeUiSettings(state.ui);
+    if (nextUi.ragEmbeddingProvider !== "openai_compatible") {
+      throw new Error("请先切换到云端 OpenAI-compatible Embedding。");
+    }
+    if (!isSaveableOpenaiBaseUrl(nextUi.ragEmbeddingEndpoint)) {
+      throw new Error("请先填写有效的 Embeddings 地址。");
+    }
+    if (!nextUi.ragEmbeddingApiKey.trim() && !nextUi.hasRagEmbeddingApiKey) {
+      throw new Error("请先填写 Embedding API Key。");
+    }
+    try {
+      const models = await discoverEmbeddingModels(nextUi);
+      if (!models.length) {
+        throw new Error("未拉取到可用的 Embedding 模型");
+      }
+      return models;
+    } catch (error) {
+      const message = error instanceof DOMException && error.name === "AbortError"
+        ? "拉取 Embedding 模型超时"
+        : error instanceof Error ? error.message : "拉取 Embedding 模型失败";
+      dispatch({ type: "load_failed", message });
+      throw new Error(message);
+    }
+  }
+
   async function onRevealOpenaiApiKey() {
     try {
       const openaiApiKey = await loadOpenaiApiKey();
@@ -401,6 +568,25 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         ok: false,
         message,
       };
+    }
+  }
+
+  async function onTestEmbeddingConnection() {
+    const nextUi = normalizeUiSettings(state.ui);
+    const validationMessage = validateEmbeddingSettings(nextUi);
+    if (validationMessage) {
+      return { ok: false, message: validationMessage };
+    }
+    try {
+      const result = await testEmbeddingSettings(nextUi);
+      return {
+        ok: result.ok === true,
+        message: typeof result.message === "string" ? result.message : "云端 Embedding 连接正常",
+      };
+    } catch (error) {
+      const message = toEmbeddingTestErrorMessage(error);
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message };
     }
   }
 
@@ -647,10 +833,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     onSaveProviderSettings,
     onSelectProviderModel,
     onDiscoverProviderModels,
+    onDiscoverEmbeddingModels,
     onSaveApiKey,
     onSaveAsrSettings,
+    onClearAsrApiKey,
+    onSaveEmbeddingSettings,
     onRevealAsrApiKey,
     onTestAsrConnection,
+    onTestEmbeddingConnection,
     onRevealOpenaiApiKey,
     onTestProviderConnection,
     onResetSettings,
@@ -681,6 +871,32 @@ export function toAsrTestErrorMessage(error) {
     return message.replace(/^\d{3}\s+/, "");
   }
   return message;
+}
+
+export function toEmbeddingTestErrorMessage(error) {
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return "云端 Embedding 连接测试超时";
+  }
+  return error instanceof Error ? error.message : "云端 Embedding 连接测试失败";
+}
+
+export function validateEmbeddingSettings(settings) {
+  if (settings.ragEmbeddingProvider !== "openai_compatible") {
+    return "";
+  }
+  if (!settings.ragEmbeddingModel.trim()) {
+    return "Embedding 模型名称不能为空。";
+  }
+  if (!isSaveableOpenaiBaseUrl(settings.ragEmbeddingEndpoint)) {
+    return "Embedding API 地址必须是完整的 http:// 或 https:// 地址。";
+  }
+  if (!Number.isInteger(settings.ragEmbeddingDimensions) || settings.ragEmbeddingDimensions <= 0) {
+    return "Embedding 向量维度必须是正整数。";
+  }
+  if (!settings.ragEmbeddingApiKey.trim() && !settings.hasRagEmbeddingApiKey) {
+    return "请先填写 Embedding API Key。";
+  }
+  return "";
 }
 
 export function isSaveableOpenaiBaseUrl(value) {

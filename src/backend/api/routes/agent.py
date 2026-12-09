@@ -31,6 +31,7 @@ from backend.api.schemas.responses import (
     CitationResponse,
 )
 from backend.api.schemas.sse import encode_sse_event, context_bound_iterator
+from backend.video_summary.infrastructure.config.settings import load_settings
 from backend.video_summary.infrastructure.rag.rag_models import (
     RAG_EMBEDDING_REQUIRED_MESSAGE,
     RAG_MODEL_DOWNLOAD_MESSAGE,
@@ -62,7 +63,7 @@ def agent_chat(request: AgentChatRequest, container: WorkspaceServicesDep, host:
     summary_block_message = _resolve_summary_block_message(context_override, container)
     if summary_block_message:
         raise HTTPException(status_code=409, detail=summary_block_message)
-    rag_block_message = _resolve_rag_block_message(context_override, container)
+    rag_block_message = _resolve_rag_block_message(context_override, host)
     if rag_block_message:
         return _build_rag_block_response(context_override, rag_block_message)
 
@@ -119,7 +120,7 @@ def agent_chat_stream(request: AgentChatRequest, container: WorkspaceServicesDep
                 execution.finish('failed')
             yield encode_sse_event("error", {"message": summary_block_message})
             return
-        rag_block_message = _resolve_rag_block_message(context_override, container)
+        rag_block_message = _resolve_rag_block_message(context_override, host)
         if rag_block_message:
             if execution is not None:
                 execution.finish('failed')
@@ -315,7 +316,8 @@ def _resolve_rag_block_message(context: AgentContext | None, container) -> str |
     """
     if context is None or context.scope_type != ScopeType.SERIES.value:
         return None
-    if container.embedding_provider != "fastembed":
+    provider = load_settings(container.config_path, container.root_dir).agent_retrieval.embedding_provider
+    if provider != "fastembed":
         return None
     rag_model_manager = container.rag_model_manager
     if rag_model_manager.has_active_download():

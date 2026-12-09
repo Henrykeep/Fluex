@@ -41,10 +41,14 @@ export function WorkspaceSettingsPanel({
   onSaveProviderSettings,
   onSelectProviderModel,
   onDiscoverProviderModels,
+  onDiscoverEmbeddingModels,
   onSaveApiKey,
   onSaveAsrSettings,
+  onClearAsrApiKey,
+  onSaveEmbeddingSettings,
   onRevealAsrApiKey,
   onTestAsrConnection,
+  onTestEmbeddingConnection,
   onRevealOpenaiApiKey,
   onTestProviderConnection,
   onDownloadFasterWhisperModel,
@@ -81,9 +85,13 @@ export function WorkspaceSettingsPanel({
   const [asrApiKeyRevealLoading, setAsrApiKeyRevealLoading] = useState(false);
   const [providerTest, setProviderTest] = useState({ status: "idle", message: "" });
   const [asrTest, setAsrTest] = useState({ status: "idle", message: "" });
+  const [embeddingTest, setEmbeddingTest] = useState({ status: "idle", message: "" });
   const [detectedProviderModels, setDetectedProviderModels] = useState([]);
   const [providerModelDiscovery, setProviderModelDiscovery] = useState("idle");
   const [providerModelDiscoveryError, setProviderModelDiscoveryError] = useState("");
+  const [detectedEmbeddingModels, setDetectedEmbeddingModels] = useState([]);
+  const [embeddingModelDiscovery, setEmbeddingModelDiscovery] = useState("idle");
+  const [embeddingModelDiscoveryError, setEmbeddingModelDiscoveryError] = useState("");
   const [applicationUpdate, setApplicationUpdate] = useState({ status: "checking", detail: "正在检查应用版本...", data: null });
   const [showUpdateConfirm, setShowUpdateConfirm] = useState(false);
   const [restartCountdown, setRestartCountdown] = useState(null);
@@ -101,10 +109,24 @@ export function WorkspaceSettingsPanel({
   const asrBaseUrl = ui.asrBaseUrl || "https://dashscope.aliyuncs.com";
   const draftAsrApiKey = (ui.asrApiKey || "").trim();
   const asrApiKeyMasked = ui.asrApiKeyMasked || "";
-  const asrApiKeyDisplayValue = draftAsrApiKey
-    ? (showAsrApiKeyValue ? draftAsrApiKey : asrApiKeyMasked || "待保存的新密钥")
-    : asrApiKeyMasked;
+  const asrApiKeyDirty = ui.asrApiKeyDirty === true;
   const asrApiKeyStatus = draftAsrApiKey || asrApiKeyMasked;
+  const asrApiKeyPlaceholder = asrApiKeyDirty && !draftAsrApiKey && ui.hasAsrApiKey
+    ? "已清空，保存后删除密钥"
+    : asrApiKeyMasked || (ui.hasAsrApiKey
+      ? "已保存"
+      : currentAsrProvider === "deepgram"
+        ? "填写 DEEPGRAM_API_KEY"
+        : "填写 DASHSCOPE_API_KEY");
+  const asrApiKeyStateText = asrApiKeyDirty
+    ? draftAsrApiKey
+      ? "密钥已修改，点击保存生效。"
+      : ui.hasAsrApiKey
+        ? "将删除已保存密钥。"
+        : "尚未保存密钥。"
+    : ui.hasAsrApiKey
+      ? `当前密钥：${asrApiKeyMasked || "已保存"}`
+      : "尚未保存密钥。";
   const runtimeCapabilities = ui.runtimeCapabilities;
   const fasterWhisperAvailable = runtimeCapabilities?.fasterWhisperAvailable !== false;
   const gpuEmbeddingAvailable = runtimeCapabilities?.gpuEmbeddingAvailable !== false;
@@ -117,6 +139,9 @@ export function WorkspaceSettingsPanel({
     downloadingRagModelKey === "reranker"
   );
   const effectiveRerankEnabled = !rerankerNeedsDownload && ui.ragRerankEnabled;
+  const currentEmbeddingProvider = ui.ragEmbeddingProvider === "openai_compatible"
+    ? ui.ragEmbeddingProvider
+    : "fastembed";
   const visualInputOptions = [
     { id: "none", label: "关闭" },
     {
@@ -133,6 +158,19 @@ export function WorkspaceSettingsPanel({
   const providerModelOptions = [...new Set([...detectedProviderModels, ui.openaiModel].filter(Boolean))]
     .map((model) => ({ id: model, label: model }));
   const isProviderModelSelectActive = providerModelDiscovery === "ready";
+  const embeddingModelById = new Map(detectedEmbeddingModels.map((model) => [model.id, model]));
+  const embeddingModelOptions = [
+    { id: "", label: "请选择模型" },
+    ...[...new Set([...detectedEmbeddingModels.map((model) => model.id), ui.ragEmbeddingModel].filter(Boolean))]
+      .map((modelId) => {
+      const model = embeddingModelById.get(modelId);
+      return {
+        id: modelId,
+        label: model?.defaultDimensions ? `${modelId}（${model.defaultDimensions} 维）` : modelId,
+      };
+      }),
+  ];
+  const isEmbeddingModelSelectActive = embeddingModelDiscovery === "ready";
   const saveProviderSettingsOnEnter = (event) => {
     if (event.key !== "Enter" || typeof onSaveProviderSettings !== "function") {
       return;
@@ -159,6 +197,33 @@ export function WorkspaceSettingsPanel({
     } catch (error) {
       setProviderModelDiscovery("idle");
       setProviderModelDiscoveryError(error instanceof Error ? error.message : "模型探测失败");
+    }
+  };
+  const handleEmbeddingModelDiscovery = async () => {
+    if (isEmbeddingModelSelectActive) {
+      setEmbeddingModelDiscovery("idle");
+      setDetectedEmbeddingModels([]);
+      setEmbeddingModelDiscoveryError("");
+      return;
+    }
+    if (typeof onDiscoverEmbeddingModels !== "function") {
+      return;
+    }
+    setEmbeddingModelDiscovery("loading");
+    setEmbeddingModelDiscoveryError("");
+    try {
+      const models = await onDiscoverEmbeddingModels();
+      setDetectedEmbeddingModels(models);
+      setEmbeddingModelDiscovery("ready");
+      if (!ui.ragEmbeddingModel.trim() && models.length === 1) {
+        onChangeSetting("ragEmbeddingModel", models[0].id);
+        if (models[0].defaultDimensions) {
+          onChangeSetting("ragEmbeddingDimensions", models[0].defaultDimensions);
+        }
+      }
+    } catch (error) {
+      setEmbeddingModelDiscovery("idle");
+      setEmbeddingModelDiscoveryError(error instanceof Error ? error.message : "拉取 Embedding 模型失败");
     }
   };
   const providerOptions = [
@@ -203,6 +268,16 @@ export function WorkspaceSettingsPanel({
     const timer = window.setTimeout(() => setRestartCountdown((seconds) => seconds - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [restartCountdown]);
+
+  useEffect(() => {
+    setEmbeddingModelDiscovery("idle");
+    setDetectedEmbeddingModels([]);
+    setEmbeddingModelDiscoveryError("");
+  }, [ui.ragEmbeddingProvider, ui.ragEmbeddingEndpoint, ui.ragEmbeddingApiKey]);
+
+  useEffect(() => {
+    setEmbeddingTest({ status: "idle", message: "" });
+  }, [ui.ragEmbeddingProvider, ui.ragEmbeddingModel, ui.ragEmbeddingEndpoint, ui.ragEmbeddingDimensions, ui.ragEmbeddingApiKey]);
 
   const confirmApplicationUpdate = async () => {
     if (typeof onScheduleApplicationUpdate !== "function") {
@@ -258,16 +333,18 @@ export function WorkspaceSettingsPanel({
       initial="initial"
       animate="animate"
       exit="exit"
-      className="bg-surface rounded-[2rem] shadow-2xl border border-line w-full max-w-5xl h-[80vh] flex overflow-hidden pointer-events-auto"
+      className="workspace-settings-dialog bg-surface w-full h-full max-w-none rounded-none border-0 shadow-none flex flex-col overflow-hidden pointer-events-auto md:h-[min(86dvh,860px)] md:max-w-6xl md:flex-row md:rounded-[2rem] md:border md:shadow-2xl"
+      role="dialog"
+      aria-modal="true"
       aria-label="界面设置"
     >
       {/* Sidebar */}
-      <div className="w-[250px] shrink-0 bg-muted/50 border-r border-line/80 p-6 flex flex-col relative z-20">
+      <div className="hidden w-[216px] shrink-0 bg-muted/50 border-r border-line/80 p-4 flex-col relative z-20 md:flex lg:w-[250px] lg:p-6">
         <div className="mb-8 mt-2 px-2">
           <p className="text-[10px] font-bold text-accent tracking-widest uppercase mb-1">Preferences</p>
           <h2 className="text-2xl font-bold text-strong tracking-tight">控制中心</h2>
         </div>
-        <div className="flex flex-col gap-1.5 flex-1">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
           {tabs.map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -308,12 +385,66 @@ export function WorkspaceSettingsPanel({
         </div>
       </div>
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col overflow-y-auto relative bg-surface scroll-smooth">
-        <div className="sticky top-0 bg-surface/80 backdrop-blur-md z-30 p-6 flex justify-end">
+      {/* Mobile settings navigation */}
+      <nav aria-label="界面设置导航" className="w-full shrink-0 flex min-w-0 flex-col border-b border-line/80 bg-muted/40 md:hidden">
+        <div className="sticky top-0 z-30 flex items-start justify-between gap-2 bg-surface/95 px-4 pt-3 backdrop-blur-md">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-accent">Preferences</p>
+            <h2 className="truncate text-lg font-bold text-strong">控制中心</h2>
+          </div>
           <button
             type="button"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-soft text-subtle hover:bg-softer transition-colors shadow-sm"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-soft text-subtle transition-colors hover:bg-softer"
+            onClick={onClose}
+            aria-label="关闭面板"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <div className="sticky top-[62px] z-20 flex gap-2 overflow-x-auto px-4 pb-3" data-testid="settings-mobile-tabs">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
+                  isActive
+                    ? "border-accent/50 bg-accent/10 text-accent"
+                    : "border-line bg-surface text-subtle hover:text-strong"
+                }`}
+              >
+                <Icon size={14} strokeWidth={isActive ? 2.5 : 2} />
+                <span>{tab.label}</span>
+                {tab.badgeCount > 0 ? (
+                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                    {tab.badgeCount}
+                  </span>
+                ) : tab.warningDot ? (
+                  <span className="h-2 w-2 rounded-full bg-warning" aria-label="存在性能建议" />
+                ) : tab.readyDot ? (
+                  <span className="h-2 w-2 rounded-full bg-success" aria-label="全部必配项已就绪" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className="h-10 shrink-0 border-t border-line/80 px-4 text-left text-[13px] font-semibold text-subtle transition-colors hover:bg-danger-subtle hover:text-danger"
+          onClick={() => setShowResetConfirm(true)}
+        >
+          恢复默认设置
+        </button>
+      </nav>
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto relative bg-surface scroll-smooth">
+        <div className="sticky top-0 z-30 hidden justify-end bg-surface/80 p-6 backdrop-blur-md md:flex">
+          <button
+            type="button"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-soft text-subtle hover:bg-softer transition-colors shadow-sm"
             onClick={onClose}
             aria-label="关闭面板"
           >
@@ -321,7 +452,7 @@ export function WorkspaceSettingsPanel({
           </button>
         </div>
 
-        <div className="px-10 pb-16 max-w-3xl">
+        <div data-testid="settings-content" className="mx-auto w-full max-w-3xl px-4 pb-8 pt-4 md:px-6 md:pb-12 md:pt-0 lg:px-10 lg:pb-16">
           <motion.div
             key={activeTab}
             variants={blurVariant}
@@ -334,7 +465,7 @@ export function WorkspaceSettingsPanel({
                 <div className="mb-1">
                   <h3 className="text-2xl font-bold text-strong">快速配置与健康检查</h3>
                   <p className="text-[13px] text-subtle mt-2">
-                    自动汇总使用 VSummary 所需的全部必填项与速度建议，一站完成初始化。
+                    自动汇总使用 Fluex 所需的全部必填项与速度建议，一站完成初始化。
                   </p>
                 </div>
 
@@ -419,7 +550,7 @@ export function WorkspaceSettingsPanel({
                               : "border-warning-border/80 bg-surface"
                         }`}
                       >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-col items-start gap-4 sm:flex-row sm:items-start sm:justify-between">
                           <div className="flex min-w-0 flex-1 items-start gap-3">
                             <div className="mt-0.5 shrink-0">
                               {isReady ? (
@@ -509,7 +640,7 @@ export function WorkspaceSettingsPanel({
                                         }
                                       }}
                                       disabled={!ui.openaiApiKey.trim() && !ui.openaiModel.trim()}
-                                      className="shrink-0 rounded-xl bg-inverse px-4 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
+                                      className="h-10 shrink-0 rounded-xl bg-inverse px-4 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                       保存接口与 Key
                                     </button>
@@ -629,7 +760,7 @@ export function WorkspaceSettingsPanel({
                           </div>
                         )}
 
-                        {item.id === "rag" && !isReady && (
+                        {item.id === "rag" && currentEmbeddingProvider === "fastembed" && !isReady && (
                           <div className="mt-4 border-t border-line/70 pt-4">
                             {isDownloading ? (
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-subtle">
@@ -733,8 +864,8 @@ export function WorkspaceSettingsPanel({
 
                 {/* Theme Setting */}
                 <WorkspaceSettingRow
-                  title="深色模式"
-                  description="选择浅色、深色，或跟随系统。"
+                  title="Lumen 明暗模式"
+                  description="选择浅色、深色或跟随系统；其他界面风格使用各自的固定明暗。"
                 >
                   <WorkspaceSegmentedControl
                     value={ui.theme}
@@ -1025,22 +1156,25 @@ export function WorkspaceSettingsPanel({
                           <span className="text-xs font-bold text-subtle">API Key</span>
                           <div className="flex flex-col gap-2 sm:flex-row">
                             <WorkspaceTextInput
-                              value={asrApiKeyDisplayValue}
+                              value={ui.asrApiKey || ""}
                               onChange={(nextValue) => onChangeSetting("asrApiKey", nextValue)}
-                              onBlur={() => onSaveAsrSettings?.()}
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
                                   event.preventDefault();
                                   onSaveAsrSettings?.();
                                 }
                               }}
-                              placeholder={ui.hasAsrApiKey ? "已保存" : currentAsrProvider === "deepgram" ? "填写 DEEPGRAM_API_KEY" : "填写 DASHSCOPE_API_KEY"}
+                              placeholder={asrApiKeyPlaceholder}
                               className="w-full"
                               type={showAsrApiKeyValue ? "text" : "password"}
                             />
                             <button
                               type="button"
-                              disabled={asrApiKeyRevealLoading || !asrApiKeyStatus}
+                              disabled={
+                                asrApiKeyRevealLoading
+                                || !asrApiKeyStatus
+                                || (asrApiKeyDirty && !draftAsrApiKey)
+                              }
                               onClick={async () => {
                                 if (!showAsrApiKeyValue && !draftAsrApiKey && ui.hasAsrApiKey) {
                                   setAsrApiKeyRevealLoading(true);
@@ -1063,8 +1197,22 @@ export function WorkspaceSettingsPanel({
                             >
                               保存
                             </button>
+                            {ui.hasAsrApiKey && typeof onClearAsrApiKey === "function" ? (
+                              <button
+                                type="button"
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={() => {
+                                  setShowAsrApiKeyValue(false);
+                                  onClearAsrApiKey();
+                                }}
+                                className="rounded-xl border border-danger-border bg-danger-subtle px-3 py-2 text-xs font-bold text-danger transition-colors hover:bg-danger/15"
+                              >
+                                删除密钥
+                              </button>
+                            ) : null}
                           </div>
                         </label>
+                        <p className="text-[11px] font-semibold text-subtle">{asrApiKeyStateText}</p>
                         <div>
                           <button
                             type="button"
@@ -1245,6 +1393,152 @@ export function WorkspaceSettingsPanel({
                     className="w-full sm:w-[180px]"
                     type="number"
                   />
+                </WorkspaceSettingRow>
+
+                <WorkspaceSettingRow
+                  title="Embedding 提供方"
+                  description="切换云端 provider、模型、地址或维度后会自动重建 RAG 索引；云端模式不加载本地 FastEmbed。"
+                  contentClassName="2xl:flex-1"
+                >
+                  <div className="grid w-full gap-4">
+                    <WorkspaceSegmentedControl
+                      value={currentEmbeddingProvider}
+                      options={[
+                        { id: "fastembed", label: "本地 FastEmbed" },
+                        { id: "openai_compatible", label: "云端 OpenAI-compatible" },
+                      ]}
+                      onChange={(nextValue) => onChangeSetting("ragEmbeddingProvider", nextValue)}
+                    />
+                    <div className="rounded-2xl border border-line bg-surface p-4">
+                      {currentEmbeddingProvider === "fastembed" ? (
+                        <p className="text-xs font-semibold text-subtle">
+                          本地模式保持现有 FastEmbed 兼容；仅在需要检索/重建索引时懒加载模型。已有索引不会被删除。
+                        </p>
+                      ) : (
+                        <div className="grid gap-4">
+                          <label className="grid gap-1.5">
+                            <span className="text-xs font-bold text-subtle">模型</span>
+                            <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
+                              {isEmbeddingModelSelectActive ? (
+                                <WorkspaceSelect
+                                  value={ui.ragEmbeddingModel}
+                                  options={embeddingModelOptions}
+                                  onChange={(nextValue) => {
+                                    onChangeSetting("ragEmbeddingModel", nextValue);
+                                    const selected = embeddingModelById.get(nextValue);
+                                    if (selected?.defaultDimensions) {
+                                      onChangeSetting("ragEmbeddingDimensions", selected.defaultDimensions);
+                                    }
+                                  }}
+                                  className="w-full min-w-0 flex-1"
+                                />
+                              ) : (
+                                <WorkspaceTextInput
+                                  value={ui.ragEmbeddingModel}
+                                  onChange={(nextValue) => onChangeSetting("ragEmbeddingModel", nextValue)}
+                                  placeholder="BAAI/bge-m3"
+                                  className="w-full min-w-0 flex-1"
+                                />
+                              )}
+                              <button
+                                type="button"
+                                onClick={handleEmbeddingModelDiscovery}
+                                disabled={embeddingModelDiscovery === "loading" || typeof onDiscoverEmbeddingModels !== "function"}
+                                aria-label={isEmbeddingModelSelectActive ? "改为手动填写模型" : "拉取模型"}
+                                title={isEmbeddingModelSelectActive ? "改为手动填写模型" : "从 /models 拉取 Embedding 模型"}
+                                className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-line px-3 text-xs font-bold text-body transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {embeddingModelDiscovery === "loading" ? (
+                                  <LoaderCircle size={15} className="animate-spin" />
+                                ) : isEmbeddingModelSelectActive ? (
+                                  <Check size={16} aria-hidden="true" />
+                                ) : (
+                                  "拉取模型"
+                                )}
+                              </button>
+                            </div>
+                            {embeddingModelDiscoveryError ? (
+                              <p className="text-xs font-semibold text-danger">{embeddingModelDiscoveryError}</p>
+                            ) : null}
+                            <p className="text-[11px] font-semibold text-subtle">
+                              先填地址和 Key，再拉取模型；选中后会自动填入向量维度。
+                            </p>
+                          </label>
+                          <label className="grid gap-1.5">
+                            <span className="text-xs font-bold text-subtle">Embeddings 地址</span>
+                            <WorkspaceTextInput
+                              value={ui.ragEmbeddingEndpoint}
+                              onChange={(nextValue) => onChangeSetting("ragEmbeddingEndpoint", nextValue)}
+                              placeholder="https://emrank.tech/v1"
+                              className="w-full"
+                            />
+                            <p className="text-[11px] font-semibold text-subtle">
+                              可填 base URL（如 https://emrank.tech/v1），保存时自动补全为 /v1/embeddings。
+                            </p>
+                          </label>
+                          <label className="grid gap-1.5">
+                            <span className="text-xs font-bold text-subtle">向量维度</span>
+                            <WorkspaceTextInput
+                              value={ui.ragEmbeddingDimensions == null ? "" : String(ui.ragEmbeddingDimensions)}
+                              onChange={(nextValue) => onChangeSetting("ragEmbeddingDimensions", nextValue)}
+                              placeholder="1536"
+                              className="w-full sm:w-[180px]"
+                              type="number"
+                            />
+                            <p className="text-[11px] font-semibold text-subtle">
+                              必须与模型返回维度一致，例如 BAAI/bge-m3 为 1024。
+                            </p>
+                          </label>
+                          <label className="grid gap-1.5">
+                            <span className="text-xs font-bold text-subtle">API Key</span>
+                            <WorkspaceTextInput
+                              value={ui.ragEmbeddingApiKey}
+                              onChange={(nextValue) => onChangeSetting("ragEmbeddingApiKey", nextValue)}
+                              placeholder={ui.hasRagEmbeddingApiKey ? "已保存，留空保持不变" : "填写 EMBEDDING_API_KEY"}
+                              className="w-full"
+                              type="password"
+                            />
+                          </label>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              disabled={embeddingTest.status === "testing"}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={async () => {
+                                if (typeof onTestEmbeddingConnection !== "function") return;
+                                setEmbeddingTest({ status: "testing", message: "正在测试云端 Embedding..." });
+                                const result = await onTestEmbeddingConnection();
+                                setEmbeddingTest({
+                                  status: result?.ok ? "success" : "failed",
+                                  message: result?.message ?? "云端 Embedding 连接测试失败",
+                                });
+                              }}
+                              className="rounded-xl bg-inverse px-4 py-2.5 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {embeddingTest.status === "testing" ? "测试中..." : "测试连接"}
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => onSaveEmbeddingSettings?.()}
+                              className="rounded-xl bg-accent px-4 py-2.5 text-xs font-bold text-on-accent transition-colors hover:bg-accent/90"
+                            >
+                              保存并重建索引
+                            </button>
+                          </div>
+                          {embeddingTest.message ? (
+                            <div className={`rounded-xl border px-3 py-2 text-xs font-semibold ${embeddingTest.status === "success" ? "border-success-border bg-success-subtle text-success" : "border-danger-border bg-danger-subtle text-danger"}`}>
+                              {embeddingTest.message}
+                            </div>
+                          ) : null}
+                          <p className="flex items-start gap-2 text-xs font-semibold text-warning">
+                            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                            保存后会把当前配置作为新的向量空间，系统自动排队全量重建；重建完成前不会混用旧索引。
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </WorkspaceSettingRow>
 
                 <WorkspaceSettingRow

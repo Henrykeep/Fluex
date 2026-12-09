@@ -50,4 +50,34 @@ describe("Local workspace startup", () => {
     });
     view.unmount();
   });
+
+  it("keeps loading the local RAG model list when the local embedding provider is selected", async () => {
+    let markBackendReady;
+    const ragModels = [{ key: "embedding", downloaded: true, status: "completed" }];
+    const localApi = {
+      loadWorkspaceSettings: vi.fn().mockResolvedValue({
+        ...defaultLocalUiSettings,
+        ragEmbeddingProvider: "fastembed",
+      }),
+      loadRagModels: vi.fn().mockResolvedValue(ragModels),
+      loadFasterWhisperModels: vi.fn().mockResolvedValue([]),
+    };
+    const host = {
+      api: {
+        checkBackendHealth: vi.fn(() => new Promise((resolve) => { markBackendReady = resolve; })),
+        loadWorkspaceLibrary: vi.fn().mockResolvedValue({ workspace: { id: "local", title: "Local" }, series: [] }),
+        loadAgentMemoryStatus: vi.fn().mockResolvedValue({ status: "idle" }),
+        dispose: vi.fn(),
+      },
+      storage: window.localStorage,
+      initialUi: defaultLocalUiSettings,
+      Effects: createLocalWorkspaceEffects(localApi),
+    };
+
+    const view = render(<WorkspaceApp host={host} />);
+    await act(async () => markBackendReady());
+
+    expect(localApi.loadRagModels).toHaveBeenCalled();
+    view.unmount();
+  });
 });

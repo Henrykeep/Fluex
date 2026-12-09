@@ -20,7 +20,7 @@ from backend.local.persistence.local_credentials import load_local_mysql_passwor
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify media Blob integrity for a running VSummary Local runtime.")
+    parser = argparse.ArgumentParser(description="Verify media Blob integrity for a running Fluex Local runtime.")
     parser.add_argument("--data-root", type=Path, required=True)
     args = parser.parse_args()
 

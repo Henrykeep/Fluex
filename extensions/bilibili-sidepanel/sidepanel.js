@@ -220,6 +220,6 @@ async function startSidePanel() {
 if (typeof chrome !== "undefined") {
   void startSidePanel().catch((error) => {
     const description = document.querySelector("#unsupported-description");
-    description.textContent = error instanceof Error ? error.message : "VSummary 侧边栏初始化失败。";
+    description.textContent = error instanceof Error ? error.message : "Fluex 侧边栏初始化失败。";
   });
 }

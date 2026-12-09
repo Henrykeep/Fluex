@@ -97,7 +97,7 @@ class PlatformRuntimeTests(unittest.TestCase):
             first._ensure_directories()
             first._acquire_instance_lock()
             try:
-                with self.assertRaisesRegex(mysql.ManagedLocalMySqlError, "Another VSummary"):
+                with self.assertRaisesRegex(mysql.ManagedLocalMySqlError, "Another Fluex"):
                     second._acquire_instance_lock()
             finally:
                 first._release_instance_lock()

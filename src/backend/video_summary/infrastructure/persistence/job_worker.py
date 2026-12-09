@@ -428,8 +428,14 @@ def _public_failure_detail(error: Exception, copy: FailureCopy = FailureCopy()) 
         return "生成期间内容已被修改，请刷新后重新提交。"
     elif code == "invalid_request":
         return "任务内容已失效，可能已被删除或修改，请刷新页面后重试。"
+    elif code == "provider_rate_limited":
+        return "AI 服务限流，请稍后重试或降低并发与批处理大小。"
+    elif code == "provider_request_rejected":
+        return "AI 服务认证失败或拒绝请求，请检查 API Key、模型名称和接口权限。"
+    elif code == "provider_invalid_embedding":
+        return "AI Embedding 返回格式、维度或数量不符，请检查模型配置和接口响应。"
     elif code.startswith("provider_"):
-        return "AI 服务暂时无法连接，请稍后重试。"
+        return "AI 服务暂时无法连接或请求超时，请稍后重试。"
     else:
         message = "任务处理失败。"
     if code in _UNCHARGED_FAILURES and copy.no_charge_note:

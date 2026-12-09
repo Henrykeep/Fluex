@@ -72,8 +72,13 @@ async function updateWorkspaceSettings(settings) {
       transcription_mode: settings.transcriptionMode,
       asr_cloud_model: settings.asrCloudModel,
       asr_base_url: settings.asrBaseUrl,
-      asr_api_key: settings.asrApiKey && settings.asrApiKey.trim() ? settings.asrApiKey : null,
+      asr_api_key: settings.asrApiKeyDirty ? (settings.asrApiKey || "").trim() : null,
       rag_embedding_device: settings.ragEmbeddingDevice,
+      rag_embedding_provider: settings.ragEmbeddingProvider,
+      rag_embedding_model: settings.ragEmbeddingModel,
+      rag_embedding_endpoint: settings.ragEmbeddingEndpoint,
+      rag_embedding_dimensions: settings.ragEmbeddingDimensions,
+      rag_embedding_api_key: settings.ragEmbeddingApiKey && settings.ragEmbeddingApiKey.trim() ? settings.ragEmbeddingApiKey : null,
       rag_max_hits: settings.ragMaxHits,
       rag_rerank_enabled: settings.ragRerankEnabled,
       web_search_enabled: settings.webSearchEnabled,
@@ -131,10 +136,44 @@ function discoverProviderModels(settings) {
   });
 }
 
+function discoverEmbeddingModels(settings) {
+  return withTimeout(20000, async (signal) => {
+    const payload = await fetchJson("/api/settings/embedding/models", {
+      method: "POST", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rag_embedding_provider: settings.ragEmbeddingProvider,
+        rag_embedding_endpoint: settings.ragEmbeddingEndpoint,
+        rag_embedding_api_key: settings.ragEmbeddingApiKey.trim() ? settings.ragEmbeddingApiKey : null,
+      }),
+    });
+    if (!Array.isArray(payload.models)) throw new Error("Embedding 模型探测响应无效");
+    return payload.models
+      .map((model) => ({
+        id: typeof model?.id === "string" ? model.id.trim() : "",
+        kind: typeof model?.kind === "string" ? model.kind : "",
+        defaultDimensions: Number.isInteger(model?.default_dimensions) && model.default_dimensions > 0
+          ? model.default_dimensions
+          : null,
+        supportedDimensions: Array.isArray(model?.supported_dimensions)
+          ? model.supported_dimensions.filter((value) => Number.isInteger(value) && value > 0)
+          : [],
+        ownedBy: typeof model?.owned_by === "string" ? model.owned_by : "",
+      }))
+      .filter((model) => model.id);
+  });
+}
+
 function testAsrSettings(settings) {
   return withTimeout(10000, (signal) => fetchJson("/api/settings/asr/test", {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ asr_provider: settings.asrProvider, asr_cloud_model: settings.asrCloudModel, asr_base_url: settings.asrBaseUrl, asr_api_key: settings.asrApiKey.trim() ? settings.asrApiKey : null }),
+    body: JSON.stringify({ asr_provider: settings.asrProvider, asr_cloud_model: settings.asrCloudModel, asr_base_url: settings.asrBaseUrl, asr_api_key: settings.asrApiKeyDirty ? (settings.asrApiKey || "").trim() : ((settings.asrApiKey || "").trim() ? settings.asrApiKey : null) }),
+  }));
+}
+
+function testEmbeddingSettings(settings) {
+  return withTimeout(20000, (signal) => fetchJson("/api/settings/embedding/test", {
+    method: "POST", signal, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rag_embedding_provider: settings.ragEmbeddingProvider, rag_embedding_model: settings.ragEmbeddingModel, rag_embedding_endpoint: settings.ragEmbeddingEndpoint, rag_embedding_dimensions: settings.ragEmbeddingDimensions, rag_embedding_api_key: settings.ragEmbeddingApiKey.trim() ? settings.ragEmbeddingApiKey : null }),
   }));
 }
 
@@ -179,7 +218,7 @@ async function importChaoxingCourse(courseKey) {
 const cancelChaoxingImport = (jobId) => fetchJson(`/api/linked/chaoxing/import/course/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
 
 function toWorkspaceSettings(payload) {
-  return { theme: payload.theme, showTakeaways: payload.show_takeaways, transcriptEnhancementEnabled: payload.transcript_enhancement_enabled, asrProvider: payload.asr_provider, asrModelQuality: payload.asr_model_quality, transcriptionMode: payload.transcription_mode, asrCloudModel: payload.asr_cloud_model, asrBaseUrl: payload.asr_base_url, hasAsrApiKey: payload.has_asr_api_key, asrApiKeyMasked: payload.asr_api_key_masked, asrApiKey: "", ragEmbeddingDevice: payload.rag_embedding_device, ragMaxHits: payload.rag_max_hits, ragRerankEnabled: payload.rag_rerank_enabled, webSearchEnabled: payload.web_search_enabled, windowTokens: payload.window_tokens, answerDetailLevel: payload.answer_detail_level, reasoningEffort: payload.reasoning_effort, talkCustomPrompt: payload.talk_custom_prompt, videoGenerationConcurrency: payload.video_generation_concurrency, chapterVisualMode: payload.chapter_visual_mode, maxVisualInputImages: payload.max_visual_input_images, noteVisualMode: payload.note_visual_mode, aiSummaryMultimodalEnabled: payload.ai_summary_multimodal_enabled === true, mindmapVisualInput: payload.mindmap_visual_input, cardsVisualInput: payload.cards_visual_input, noteMaxImages: payload.note_max_images, autoGenerateArtifacts: Array.isArray(payload.auto_generate_artifacts) ? payload.auto_generate_artifacts : [], chaoxingRequestDelaySeconds: payload.chaoxing_request_delay_seconds, chaoxingInitCourseDelaySeconds: payload.chaoxing_init_course_delay_seconds, outputLanguage: payload.output_language ?? "auto", runtimeCapabilities: payload.runtime_capabilities };
+  return { theme: payload.theme, showTakeaways: payload.show_takeaways, transcriptEnhancementEnabled: payload.transcript_enhancement_enabled, asrProvider: payload.asr_provider, asrModelQuality: payload.asr_model_quality, transcriptionMode: payload.transcription_mode, asrCloudModel: payload.asr_cloud_model, asrBaseUrl: payload.asr_base_url, hasAsrApiKey: payload.has_asr_api_key, asrApiKeyMasked: payload.asr_api_key_masked, asrApiKey: "", asrApiKeyDirty: false, ragEmbeddingDevice: payload.rag_embedding_device, ragEmbeddingProvider: payload.rag_embedding_provider, ragEmbeddingModel: payload.rag_embedding_model, ragEmbeddingEndpoint: payload.rag_embedding_endpoint, ragEmbeddingDimensions: payload.rag_embedding_dimensions ?? null, hasRagEmbeddingApiKey: payload.has_rag_embedding_api_key === true, ragEmbeddingApiKeyMasked: payload.rag_embedding_api_key_masked, ragEmbeddingApiKey: "", ragMaxHits: payload.rag_max_hits, ragRerankEnabled: payload.rag_rerank_enabled, webSearchEnabled: payload.web_search_enabled, windowTokens: payload.window_tokens, answerDetailLevel: payload.answer_detail_level, reasoningEffort: payload.reasoning_effort, talkCustomPrompt: payload.talk_custom_prompt, videoGenerationConcurrency: payload.video_generation_concurrency, chapterVisualMode: payload.chapter_visual_mode, maxVisualInputImages: payload.max_visual_input_images, noteVisualMode: payload.note_visual_mode, aiSummaryMultimodalEnabled: payload.ai_summary_multimodal_enabled === true, mindmapVisualInput: payload.mindmap_visual_input, cardsVisualInput: payload.cards_visual_input, noteMaxImages: payload.note_max_images, autoGenerateArtifacts: Array.isArray(payload.auto_generate_artifacts) ? payload.auto_generate_artifacts : [], chaoxingRequestDelaySeconds: payload.chaoxing_request_delay_seconds, chaoxingInitCourseDelaySeconds: payload.chaoxing_init_course_delay_seconds, outputLanguage: payload.output_language ?? "auto", runtimeCapabilities: payload.runtime_capabilities };
 }
 
 function toDurableModelJob(payload) {
@@ -197,5 +236,5 @@ function subscribeProgress(path, listener, connectionErrorMessage) {
 }
 async function withTimeout(milliseconds, operation) { const controller = new AbortController(); const timeoutId = window.setTimeout(() => controller.abort(), milliseconds); try { return await operation(controller.signal); } finally { window.clearTimeout(timeoutId); } }
 
-return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,testAsrSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,selectLocalMedia,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
+return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,discoverEmbeddingModels,testAsrSettings,testEmbeddingSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,selectLocalMedia,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
 }

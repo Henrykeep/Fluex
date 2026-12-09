@@ -1,4 +1,7 @@
 import "./styles.css";
+import "./themes.css";
+import "./redesign.css";
+export {DEFAULT_WORKSPACE_APPEARANCE,WORKSPACE_APPEARANCES,getWorkspaceAppearance} from "./workspace/model/workspaceAppearance";
 export {useWorkspaceController} from "./workspace/model/useWorkspaceController";
 export {createWorkspaceApi} from "./workspace/model/workspaceApi";
 export {isBilibiliInboxSeries} from "./workspace/model/workspaceControllerConstants";

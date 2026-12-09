@@ -67,4 +67,97 @@ describe("Deepgram cloud ASR settings", () => {
     expect(result).toEqual({ ok: true, message: "Deepgram ASR 连接正常。" });
     expect(testAsrSettings).toHaveBeenCalled();
   });
+
+  it("marks a cleared ASR key as edited so the API can delete it", async () => {
+    const dispatch = vi.fn();
+    const actions = createWorkspaceSettingsActions({
+      state: {
+        ui: {
+          asrProvider: "deepgram",
+          asrApiKey: "saved-key",
+          asrApiKeyDirty: false,
+          asrApiKeyMasked: "cf32****db75",
+          hasAsrApiKey: true,
+        },
+      },
+      dispatch,
+      api: {},
+      coreApi: {},
+    });
+
+    await actions.onChangeSetting("asrApiKey", "");
+
+    const loaded = dispatch.mock.calls
+      .map(([action]) => action)
+      .find((action) => action.type === "workspace_settings_loaded");
+    expect(loaded.settings.asrApiKey).toBe("");
+    expect(loaded.settings.asrApiKeyDirty).toBe(true);
+  });
+
+  it("preserves the edit flag while saving and clears it after success", async () => {
+    const dispatch = vi.fn();
+    const updateWorkspaceSettings = vi.fn(async (settings) => ({
+      ...settings,
+      hasAsrApiKey: true,
+      asrApiKeyMasked: "cf32****db75",
+    }));
+    const actions = createWorkspaceSettingsActions({
+      state: {
+        ui: {
+          asrProvider: "deepgram",
+          asrBaseUrl: "https://api.deepgram.com",
+          asrApiKey: "",
+          asrApiKeyDirty: true,
+          asrApiKeyMasked: "cf32****db75",
+          hasAsrApiKey: true,
+        },
+      },
+      dispatch,
+      api: { updateWorkspaceSettings },
+      coreApi: {},
+    });
+
+    await actions.onSaveAsrSettings();
+
+    expect(updateWorkspaceSettings.mock.calls[0][0].asrApiKeyDirty).toBe(true);
+    const loaded = dispatch.mock.calls
+      .map(([action]) => action)
+      .findLast((action) => action.type === "workspace_settings_loaded");
+    expect(loaded.settings.asrApiKeyDirty).toBe(false);
+  });
+
+  it("clears a saved ASR key through an explicit empty value", async () => {
+    const dispatch = vi.fn();
+    const updateWorkspaceSettings = vi.fn(async (settings) => ({
+      ...settings,
+      hasAsrApiKey: false,
+      asrApiKeyMasked: "",
+    }));
+    const actions = createWorkspaceSettingsActions({
+      state: {
+        ui: {
+          asrProvider: "deepgram",
+          asrBaseUrl: "https://api.deepgram.com",
+          asrApiKey: "",
+          asrApiKeyDirty: false,
+          asrApiKeyMasked: "cf32****db75",
+          hasAsrApiKey: true,
+        },
+      },
+      dispatch,
+      api: { updateWorkspaceSettings },
+      coreApi: {},
+    });
+
+    await actions.onClearAsrApiKey();
+
+    const submitted = updateWorkspaceSettings.mock.calls[0][0];
+    expect(submitted.asrApiKey).toBe("");
+    expect(submitted.asrApiKeyDirty).toBe(true);
+    const loaded = dispatch.mock.calls
+      .map(([action]) => action)
+      .findLast((action) => action.type === "workspace_settings_loaded");
+    expect(loaded.settings.hasAsrApiKey).toBe(false);
+    expect(loaded.settings.asrApiKeyDirty).toBe(false);
+  });
 });

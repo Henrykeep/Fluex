@@ -97,7 +97,7 @@ class ManagedLocalMySqlPaths:
 
 
 class ManagedLocalMySql:
-    """管理 VSummary 私有 MySQL 实例的生命周期。"""
+    """管理 Fluex 私有 MySQL 实例的生命周期。"""
 
     def __init__(self, *, mysql_home: Path, data_root: Path | None = None) -> None:
         self._mysql_home = mysql_home
@@ -459,7 +459,7 @@ class ManagedLocalMySql:
         except OSError as error:
             handle.close()
             raise ManagedLocalMySqlError(
-                "Another VSummary instance is already managing this local MySQL data directory."
+                "Another Fluex instance is already managing this local MySQL data directory."
             ) from error
         self._instance_lock_handle = handle
 
@@ -485,7 +485,7 @@ class ManagedLocalMySql:
     def _validate_runtime_binary(self) -> None:
         if not self._mysqld_path().is_file():
             raise ManagedLocalMySqlError(
-                "Managed MySQL runtime is missing from the VSummary installation. Reinstall the full package."
+                "Managed MySQL runtime is missing from the Fluex installation. Reinstall the full package."
             )
 
     def _validate_mysql_paths(self) -> None:
@@ -496,7 +496,7 @@ class ManagedLocalMySql:
             return
         raise ManagedLocalMySqlPathError(
             "当前安装目录或数据目录包含中文或特殊字符，内置 MySQL 无法启动。"
-            "请将完整安装包移动到纯英文路径后重新启动，例如 E:\\Apps\\VSummary。"
+            "请将完整安装包移动到纯英文路径后重新启动，例如 E:\\Apps\\Fluex。"
         )
 
     def _mysqld_path(self) -> Path:

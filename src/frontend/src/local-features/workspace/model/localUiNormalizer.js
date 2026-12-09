@@ -106,6 +106,7 @@ export function normalizeUiSettings(value) {
         ? record.asrBaseUrl.trim()
         : "https://dashscope.aliyuncs.com",
     asrApiKey: typeof record.asrApiKey === "string" ? record.asrApiKey : "",
+    asrApiKeyDirty: record.asrApiKeyDirty === true,
     hasAsrApiKey: typeof record.hasAsrApiKey === "boolean" ? record.hasAsrApiKey : false,
     asrApiKeyMasked: typeof record.asrApiKeyMasked === "string" ? record.asrApiKeyMasked : "",
     runtimeCapabilities: normalizeRuntimeCapabilities(record.runtimeCapabilities),
@@ -113,6 +114,30 @@ export function normalizeUiSettings(value) {
       record.ragEmbeddingDevice === "gpu" || record.ragEmbeddingDevice === "auto"
         ? record.ragEmbeddingDevice
         : "cpu",
+    ragEmbeddingProvider:
+      record.ragEmbeddingProvider === "openai_compatible"
+        ? record.ragEmbeddingProvider
+        : "fastembed",
+    ragEmbeddingModel:
+      typeof record.ragEmbeddingModel === "string"
+        && record.ragEmbeddingModel.trim()
+        ? record.ragEmbeddingModel.trim()
+        : record.ragEmbeddingProvider === "openai_compatible" ? "" : "BAAI/bge-small-zh-v1.5",
+    ragEmbeddingEndpoint:
+      typeof record.ragEmbeddingEndpoint === "string"
+        ? record.ragEmbeddingEndpoint.trim()
+        : "",
+    ragEmbeddingDimensions:
+      typeof record.ragEmbeddingDimensions === "number"
+        && Number.isInteger(record.ragEmbeddingDimensions)
+        && record.ragEmbeddingDimensions > 0
+        ? record.ragEmbeddingDimensions
+        : null,
+    ragEmbeddingApiKey: typeof record.ragEmbeddingApiKey === "string" ? record.ragEmbeddingApiKey : "",
+    hasRagEmbeddingApiKey:
+      typeof record.hasRagEmbeddingApiKey === "boolean" ? record.hasRagEmbeddingApiKey : false,
+    ragEmbeddingApiKeyMasked:
+      typeof record.ragEmbeddingApiKeyMasked === "string" ? record.ragEmbeddingApiKeyMasked : "",
     ragMaxHits:
       typeof record.ragMaxHits === "number" && Number.isInteger(record.ragMaxHits) && record.ragMaxHits > 0
         ? record.ragMaxHits

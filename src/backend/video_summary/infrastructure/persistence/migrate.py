@@ -1,4 +1,4 @@
-"""VSummary MySQL schema migration 入口。
+"""Fluex MySQL schema migration 入口。
 
 迁移由启动器或发布流程显式调用，不能在导入模块或普通 API 请求中隐式执行。
 """
@@ -40,7 +40,7 @@ def current_revision(options: DatabaseOptions) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Upgrade the VSummary MySQL schema.")
+    parser = argparse.ArgumentParser(description="Upgrade the Fluex MySQL schema.")
     parser.add_argument("--database-url", required=True)
     args = parser.parse_args(argv)
     upgrade_to_head(DatabaseOptions(url=args.database_url))

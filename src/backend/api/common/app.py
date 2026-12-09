@@ -50,6 +50,9 @@ async def lifespan(app: FastAPI):
         client = getattr(getattr(app.state, "container", None), "model_http_client", None)
         if client is not None:
             client.close()
+        settings_service = getattr(getattr(app.state, "container", None), "settings_service", None)
+        if hasattr(settings_service, "close"):
+            settings_service.close()
         if log_dir is not None:
             close_application_logging(log_dir)
 
@@ -80,7 +83,7 @@ def create_app(container: ApiContainer) -> FastAPI:
     if log_dir is not None:
         configure_application_logging(log_dir)
     install_access_log_filters()
-    application = FastAPI(title="VSummary Core API", lifespan=lifespan)
+    application = FastAPI(title="Fluex Core API", lifespan=lifespan)
     application.state.container = container
     include_common_routers(application)
 

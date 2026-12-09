@@ -5,7 +5,7 @@ import { WorkspaceProvider } from "../../packages/workspace-ui/src/runtime/Works
 
 export function render(ui, options) {
   const host = {
-    api: { resourceUrl: (path) => path, dispose: vi.fn() },
+    api: { resourceUrl: (path) => path, fetchJson: vi.fn().mockResolvedValue({}), dispose: vi.fn() },
     storage: window.localStorage,
   };
   return renderReact(ui, {

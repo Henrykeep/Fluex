@@ -101,9 +101,22 @@ export function evaluateLocalSetupHealth({
 
   const ragList = Array.isArray(ragModels) ? ragModels : [];
   const embeddingModel = ragList.find((m) => m.key === "embedding") ?? null;
+  const cloudEmbedding = ui.ragEmbeddingProvider === "openai_compatible";
+  const cloudEmbeddingReady = Boolean(
+    ui.ragEmbeddingModel?.trim()
+    && ui.ragEmbeddingEndpoint?.trim()
+    && Number.isInteger(ui.ragEmbeddingDimensions)
+    && ui.ragEmbeddingDimensions > 0
+    && (ui.hasRagEmbeddingApiKey || ui.ragEmbeddingApiKeyMasked || ui.ragEmbeddingApiKey?.trim())
+  );
   let ragStatus = "missing";
   let ragSummary = "尚未下载向量模型 bge-small-zh-v1.5";
-  if (embeddingModel?.status === "running") {
+  if (cloudEmbedding) {
+    ragStatus = cloudEmbeddingReady ? "ready" : "missing";
+    ragSummary = cloudEmbeddingReady
+      ? `已配置云端 ${ui.ragEmbeddingModel.trim()}`
+      : "尚未配置云端 Embedding（模型 / 地址 / 维度 / API Key）";
+  } else if (embeddingModel?.status === "running") {
     ragStatus = "downloading";
     ragSummary = "正在下载向量模型 bge-small-zh-v1.5...";
   } else if (embeddingModel?.downloaded) {
@@ -121,7 +134,9 @@ export function evaluateLocalSetupHealth({
     title: "知识检索向量模型（RAG）",
     status: ragStatus,
     summary: ragSummary,
-    description: "用于自动建立视频知识库索引、跨视频检索与 AI 问答引用；缺失会导致索引任务无法运行。",
+    description: cloudEmbedding
+      ? "用 OpenAI-compatible /v1/embeddings 建立知识库索引，服务器不加载本地 FastEmbed，适合 2C4G 部署。"
+      : "用于自动建立视频知识库索引、跨视频检索与 AI 问答引用；缺失会导致索引任务无法运行。",
     modelKey: "embedding",
   };
 

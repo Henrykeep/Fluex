@@ -64,6 +64,23 @@ class RagModelManagerTests(unittest.TestCase):
 
             self.assertFalse(models[0].downloaded)
 
+    def test_reranker_status_uses_static_metadata_without_importing_fastembed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            _write_model_marker(
+                root_dir,
+                "models--BAAI--bge-reranker-base",
+                extra_files=("onnx/model.onnx",),
+            )
+            manager = RagModelManager(root_dir=root_dir, progress_tracker=InMemoryProgressTracker())
+
+            with mock.patch.dict("sys.modules", {"fastembed": None}):
+                models = manager.list_models(("reranker",))
+
+            self.assertEqual([model.key for model in models], ["reranker"])
+            self.assertTrue(models[0].downloaded)
+            self.assertTrue(models[0].local_path.endswith("models--BAAI--bge-reranker-base"))
+
     def test_download_fails_when_fastembed_cache_validation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root_dir = Path(temp_dir)

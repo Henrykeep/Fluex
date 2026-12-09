@@ -19,7 +19,7 @@ class _RagModelAwareRetrievalService:
         self._factory = factory
         self._settings_loader = settings_loader
         self._service: SeriesRetrievalService | None = None
-        self._signature: tuple[bool, bool, str] | None = None
+        self._signature: tuple[str, bool, bool, str] | None = None
         self._lock = Lock()
 
     def search(self, **kwargs):
@@ -52,17 +52,20 @@ class _RagModelAwareRetrievalService:
 
     def _require_service(self) -> SeriesRetrievalService:
         with self._lock:
-            if not self._rag_model_manager.is_downloaded("embedding"):
+            settings = self._settings_loader()
+            provider = settings.agent_retrieval.embedding_provider
+            if provider == "fastembed" and not self._rag_model_manager.is_downloaded("embedding"):
                 raise RuntimeError(RAG_EMBEDDING_REQUIRED_MESSAGE)
-            signature = self._build_signature()
+            signature = self._build_signature(settings)
             if self._service is None or self._signature != signature:
                 self._service = self._factory()
                 self._signature = signature
             return self._service
 
-    def _build_signature(self) -> tuple[bool, bool, str]:
-        settings = self._settings_loader()
+    def _build_signature(self, settings) -> tuple[str, bool, bool, str]:
+        provider = settings.agent_retrieval.embedding_provider
         return (
+            provider,
             self._rag_model_manager.is_downloaded("embedding"),
             self._rag_model_manager.is_downloaded("reranker"),
             settings.agent_retrieval.embedding_device,

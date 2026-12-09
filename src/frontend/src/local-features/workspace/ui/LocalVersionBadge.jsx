@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-export function LocalVersionBadge({api,onOpenUpdate}){const [versionStatus,setVersionStatus]=useState({version:'Source',state:'source'});useEffect(()=>{let live=true;api.loadApplicationUpdateStatus().then(status=>{if(live)setVersionStatus({version:status.installationKind==='source'?'Source':status.currentVersion,state:status.updateAvailable?'available':status.installationKind==='source'?'source':'current'});});return ()=>{live=false};},[api]);return (        <div className="relative flex items-center gap-1">
+export function LocalVersionBadge({api,onOpenUpdate}){const [versionStatus,setVersionStatus]=useState({version:'Source',state:'source'});useEffect(()=>{let live=true;api.loadApplicationUpdateStatus().then(status=>{if(live)setVersionStatus({version:status.installationKind==='source'?'Source':status.currentVersion,state:status.updateAvailable?'available':status.installationKind==='source'?'source':'current'});});return ()=>{live=false};},[api]);return (        <div className="relative hidden shrink-0 items-center gap-1 @[720px]:flex">
         {versionStatus.state === "available" ? (
           <button
             type="button"

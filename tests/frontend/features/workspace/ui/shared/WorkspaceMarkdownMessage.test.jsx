@@ -110,4 +110,16 @@ describe("WorkspaceMarkdownMessage", () => {
     expect(onOpenTranscriptAtTime).toHaveBeenCalledWith({ seconds: 5 });
     expect(onSeek).not.toHaveBeenCalled();
   });
+
+  it("wraps markdown tables in a horizontally scrollable container", () => {
+    const { container } = render(
+      <WorkspaceMarkdownMessage
+        content={"| 场景 | 系统 | 优势 |\n| --- | --- | --- |\n| 服务器 | Ubuntu | 稳定 |"}
+      />,
+    );
+
+    const wrap = container.querySelector(".markdown-table-wrap");
+    expect(wrap).not.toBeNull();
+    expect(wrap?.querySelector("table")).not.toBeNull();
+  });
 });

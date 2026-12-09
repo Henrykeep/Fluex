@@ -1,4 +1,4 @@
-"""Local-only endpoints for inspecting and importing an old VSummary directory."""
+"""Local-only endpoints for inspecting and importing a legacy workspace directory."""
 
 from __future__ import annotations
 

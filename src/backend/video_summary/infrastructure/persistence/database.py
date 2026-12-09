@@ -99,5 +99,5 @@ def _require_pymysql() -> None:
         importlib.import_module("pymysql")
     except ModuleNotFoundError as error:
         raise DatabaseDriverError(
-            "PyMySQL is required for managed MySQL. Update the VSummary Python environment with requirements.txt."
+            "PyMySQL is required for managed MySQL. Update the Fluex Python environment with requirements.txt."
         ) from error

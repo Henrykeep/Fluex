@@ -24,15 +24,14 @@ from typing import Callable, Mapping, Protocol
 import httpx
 
 from backend.shared.bilibili_ytdlp import (
-    BILIBILI_COOKIE_ENV,
     BILIBILI_USER_AGENT,
     build_yt_dlp_add_header_flags,
     build_yt_dlp_proxy_flags,
     load_bilibili_headers,
     parse_cookie_pairs,
     resolve_yt_dlp_proxy,
+    save_bilibili_cookie,
 )
-from backend.shared.filesystem import atomic_write_text
 from backend.shared.ytdlp import run_with_cookie_fallback, temporary_cookie_file, is_format_unavailable, CookieRequiredError, request_sleep_flags
 from backend.shared.request_pacing import RequestPacer
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
@@ -41,6 +40,11 @@ from backend.video_summary.library.models import BilibiliUrlInfoDTO
 BILIBILI_COOKIE_REQUIRED_MESSAGE = "风控拦截，请配置cookie"
 _BILIBILI_LOGIN_URL = "https://passport.bilibili.com/login"
 _BILIBILI_DEFAULT_BROWSER_PORT = 9223
+# Duration enrichment is best-effort metadata for the preview dialog; keep the
+# blocking import path bounded when the View API is down and every episode
+# needs a separate pagelist request.
+_PAGE_LIST_BVID_LIMIT = 8
+_PAGE_LIST_BUDGET_SECONDS = 15.0
 # yt-dlp sorts AV1 ahead of H.264 when both are offered, but iOS Safari can
 # only decode AV1 on iPhone 15 Pro and newer (hardware AV1). Prefer the
 # universally playable H.264 + AAC streams, keeping unrestricted fallbacks for
@@ -129,11 +133,15 @@ class YtDlpBilibiliResolver:
         self,
         extractor: Callable[[str], dict[str, object]] | None = None,
         view_extractor: Callable[[str], dict[str, object]] | None = None,
+        page_list_extractor: Callable[[str], list[dict[str, object]]] | None = None,
         request_pacer: RequestPacer | None = None,
         cookie: str | None = None,
     ) -> None:
         self._extractor = extractor or partial(_extract_info, request_pacer=request_pacer, selected_cookie=cookie)
         self._view_extractor = view_extractor or partial(_extract_view_info, request_pacer=request_pacer, selected_cookie=cookie)
+        self._page_list_extractor = page_list_extractor or partial(
+            _extract_page_list, request_pacer=request_pacer, selected_cookie=cookie
+        )
 
     async def resolve_series(self, url_info: BilibiliUrlInfoDTO) -> LinkedSeries:
         """将 Bilibili URL 解析为合集（LinkedSeries）。
@@ -148,6 +156,10 @@ class YtDlpBilibiliResolver:
             包含视频列表与系列元信息的 ``LinkedSeries``。
         """
         payload = await asyncio.to_thread(self._extractor, url_info.url)
+        # Identity must come from what the user actually pasted, not from whichever enrichment
+        # path happened to succeed: the same link must map to the same persisted series even if
+        # the view API is throttled on one import and healthy on the next.
+        source_payload = payload
         entries = [entry for entry in payload.get("entries", []) if isinstance(entry, dict)]
         should_fetch_view = not entries or _series_needs_view_titles(payload, entries) or any(
             _as_int(entry.get("duration")) <= 0 for entry in entries
@@ -160,7 +172,12 @@ class YtDlpBilibiliResolver:
         if not entries:
             entries = _entries_from_view_payload(view_bvid=view_bvid, view_payload=view_payload)
             if not entries:
-                single = _linked_video_from_payload(payload, fallback_url=url_info.url)
+                expanded_payload = await self._expand_anthology_parts(source_payload)
+                if expanded_payload is not None:
+                    payload = expanded_payload
+                    entries = _titled_playlist_entries(payload, original_payload=source_payload)
+            if not entries:
+                single = _linked_video_from_payload(source_payload, fallback_url=url_info.url)
                 entries = [
                     {
                         "id": single.source_id,
@@ -176,6 +193,7 @@ class YtDlpBilibiliResolver:
         entries = [{**entry, "duration": entry.get("duration") if _as_int(entry.get("duration")) > 0
             else details.get((_extract_bvid(entry), _extract_page(entry)), {}).get("duration")}
             for entry in entries]
+        entries = await self._fill_missing_durations(entries)
         videos = [
             _linked_video_from_payload(
                 _merge_entry_title(entry, title_overrides=title_overrides),
@@ -183,15 +201,15 @@ class YtDlpBilibiliResolver:
             )
             for entry in entries
         ]
-        series_key = _safe_series_key(str(payload.get("id") or videos[0].video_id))
+        series_key = _safe_series_key(str(source_payload.get("id") or videos[0].video_id))
         series_title = _as_text(payload.get("title"))
         if _is_bvid_title(series_title):
             series_title = _extract_series_title(view_payload)
-        source_url = _as_text(payload.get("webpage_url")) or url_info.url
+        source_url = _as_text(source_payload.get("webpage_url")) or url_info.url
         root_bvid = (
             view_bvid
-            or _extract_bvid_from_text(_as_text(payload.get("id")))
-            or _extract_bvid_from_text(_as_text(payload.get("display_id")))
+            or _extract_bvid_from_text(_as_text(source_payload.get("id")))
+            or _extract_bvid_from_text(_as_text(source_payload.get("display_id")))
         )
         if root_bvid and not _extract_bvid_from_text(source_url):
             source_url = _page_url(root_bvid, 1)
@@ -216,6 +234,111 @@ class YtDlpBilibiliResolver:
         """
         payload = await asyncio.to_thread(self._extractor, url_info.url)
         return _linked_video_from_payload(payload, fallback_url=url_info.url)
+
+    async def _expand_anthology_parts(self, payload: dict[str, object]) -> dict[str, object] | None:
+        """把「多 P 视频中的某一 P」重新按根链接解析为完整的分 P 播放列表。
+
+        b23.tv 分享短链常带 ``?p=N``，yt-dlp 会把这类链接当成单个分 P 返回
+        （没有 ``entries``）。此时去掉 ``p`` 参数用根链接重新解析，yt-dlp
+        会返回整个分 P 播放列表，不再依赖容易被风控（HTTP 412）的 view API。
+
+        Args:
+            payload: 首次解析得到的 yt-dlp 元数据。
+
+        Returns:
+            重新解析后的播放列表元数据；不需要或无法展开时返回 ``None``。
+        """
+        if not _is_anthology_part(payload):
+            return None
+        try:
+            bvid = _extract_bvid(payload)
+        except ValueError:
+            return None
+        try:
+            expanded = await asyncio.to_thread(self._extractor, _page_url(bvid, 1))
+        except Exception as error:
+            # Best-effort expansion: the caller still has the single part yt-dlp already returned.
+            logging.getLogger(__name__).warning("Bilibili playlist expansion failed for %s: %s", bvid, error)
+            return None
+        if not isinstance(expanded, dict) or not expanded.get("entries"):
+            return None
+        return expanded
+
+    async def _fill_missing_durations(self, entries: list[dict[str, object]]) -> list[dict[str, object]]:
+        """用 Bilibili pagelist API 补齐缺失的分 P 时长。
+
+        View API 常被风控拦下（数据中心 IP 会收到非 JSON 响应），此时降级路径
+        只有用户粘贴的那一分 P 带有 yt-dlp 解析出的时长，其余分 P 显示
+        ``0 分 0 秒``。pagelist 接口更轻量、可用性更高，按 BV 号一次取回全部
+        分 P 的时长，让各分 P 的卡片显示真实时长。
+
+        补全是阻塞式预览路径上的尽力而为操作：最多查询
+        ``_PAGE_LIST_BVID_LIMIT`` 个 BV 号，并在
+        ``_PAGE_LIST_BUDGET_SECONDS`` 秒总预算内停止，避免 View API 不可用
+        时逐个 BV 串行等待。
+
+        Args:
+            entries: 已解析的条目列表。
+
+        Returns:
+            时长已尽量补齐的新条目列表；接口失败时保留原条目。
+        """
+        missing = [entry for entry in entries if _as_int(entry.get("duration")) <= 0]
+        if not missing:
+            return entries
+        bvids: list[str] = []
+        for entry in missing:
+            try:
+                bvid = _extract_bvid(entry)
+            except ValueError:
+                continue
+            if bvid not in bvids:
+                bvids.append(bvid)
+        bvids = bvids[:_PAGE_LIST_BVID_LIMIT]
+        if not bvids:
+            return entries
+        durations: dict[tuple[str, int], int] = {}
+        logger = logging.getLogger(__name__)
+        deadline = time.monotonic() + _PAGE_LIST_BUDGET_SECONDS
+        for bvid in bvids:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("Bilibili page list enrichment hit %.0fs budget", _PAGE_LIST_BUDGET_SECONDS)
+                break
+            try:
+                pages = await asyncio.wait_for(
+                    asyncio.to_thread(self._page_list_extractor, bvid),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("Bilibili page list enrichment hit %.0fs budget", _PAGE_LIST_BUDGET_SECONDS)
+                break
+            except Exception as error:
+                # Durations are cosmetic; never fail an import because this enrichment failed.
+                logger.warning("Bilibili page list unavailable for %s: %s", bvid, error)
+                continue
+            for item in pages:
+                if not isinstance(item, dict):
+                    continue
+                page = _as_positive_int(item.get("page"), 1)
+                duration = _as_int(item.get("duration"))
+                if duration > 0:
+                    durations[(bvid, page)] = duration
+        if not durations:
+            return entries
+        filled: list[dict[str, object]] = []
+        for entry in entries:
+            if _as_int(entry.get("duration")) > 0:
+                filled.append(entry)
+                continue
+            try:
+                key = (_extract_bvid(entry), _extract_page(entry))
+            except ValueError:
+                filled.append(entry)
+                continue
+            duration = durations.get(key)
+            filled.append({**entry, "duration": duration} if duration else entry)
+        return filled
 
 
 class BilibiliDownloader:
@@ -409,8 +532,7 @@ class DrissionBilibiliCookieInitializer:
             while time.monotonic() <= deadline:
                 cookie_header = _format_bilibili_cookie_header(_page_cookies(page))
                 if _has_bilibili_login_cookie(cookie_header):
-                    _write_dotenv_value(self._root_dir / ".env", BILIBILI_COOKIE_ENV, cookie_header)
-                    os.environ[BILIBILI_COOKIE_ENV] = cookie_header
+                    save_bilibili_cookie(self._root_dir, cookie_header)
                     return True
                 time.sleep(self._poll_interval_seconds)
             raise BilibiliCookieInitError("Bilibili 登录超时，未获取到 Cookie。")
@@ -558,25 +680,6 @@ def _format_bilibili_cookie_header(cookies: list[Mapping[str, object]]) -> str:
 def _has_bilibili_login_cookie(cookie_header: str) -> bool:
     names = {name for name, _ in parse_cookie_pairs(cookie_header)}
     return "SESSDATA" in names
-
-
-def _write_dotenv_value(dotenv_path: Path, key: str, value: str) -> None:
-    lines = dotenv_path.read_text(encoding="utf-8").splitlines() if dotenv_path.exists() else []
-    next_lines: list[str] = []
-    replaced = False
-    for raw_line in lines:
-        if not raw_line.strip() or raw_line.lstrip().startswith("#") or "=" not in raw_line:
-            next_lines.append(raw_line)
-            continue
-        raw_key, _ = raw_line.split("=", 1)
-        if raw_key.strip() == key:
-            next_lines.append(f"{key}={value}")
-            replaced = True
-        else:
-            next_lines.append(raw_line)
-    if not replaced:
-        next_lines.append(f"{key}={value}")
-    atomic_write_text(dotenv_path, "\n".join(next_lines).rstrip() + "\n")
 
 
 class BackgroundBilibiliDownloadStarter:
@@ -755,8 +858,8 @@ def _extract_info(url: str, *, request_pacer: RequestPacer | None = None, select
 def _extract_view_info(bvid: str, *, request_pacer: RequestPacer | None = None, selected_cookie: str | None = None) -> dict[str, object]:
     """调用 Bilibili View API 获取视频的详细信息。
 
-    显式 ``proxy=None`` 避免境内 API 的 TLS 代理握手失败（
-    SSL: UNEXPECTED_EOF_WHILE_READING）。
+    显式关闭环境/系统代理（``trust_env=False``），避免境内 API 经异常代理
+    TLS 握手失败（SSL: UNEXPECTED_EOF_WHILE_READING）。
 
     Args:
         bvid: 视频的 BV 号。
@@ -774,7 +877,7 @@ def _extract_view_info(bvid: str, *, request_pacer: RequestPacer | None = None, 
         if request_pacer:
             request_pacer.wait()
         response = httpx.get("https://api.bilibili.com/x/web-interface/view",
-            params={"bvid": bvid}, headers=attempt_headers, timeout=20)
+            params={"bvid": bvid}, headers=attempt_headers, timeout=20, trust_env=False)
         response.raise_for_status()
         payload = response.json()
         if isinstance(payload, dict) and payload.get("code") == -101:
@@ -787,6 +890,42 @@ def _extract_view_info(bvid: str, *, request_pacer: RequestPacer | None = None, 
     if not isinstance(data, dict):
         raise RuntimeError("Bilibili view API 未返回有效 data。")
     return data
+
+
+def _extract_page_list(bvid: str, *, request_pacer: RequestPacer | None = None, selected_cookie: str | None = None) -> list[dict[str, object]]:
+    """调用 Bilibili pagelist API 获取视频全部分 P 的基础信息（含时长）。
+
+    View API 被风控拦截时仍可用它补齐分 P 时长；与 View API 一样显式关闭
+    环境/系统代理（``trust_env=False``）。
+
+    Args:
+        bvid: Bilibili BV 号。
+
+    Returns:
+        pagelist 的 ``data`` 列表（每项含 page/duration 等字段）。
+
+    Raises:
+        RuntimeError: API 返回异常（code != 0 或 data 无效）。
+    """
+    headers = load_bilibili_headers(bvid)
+    cookie = headers.pop("Cookie", "")
+    def extract(cookie: str):
+        attempt_headers = {**headers, **({"Cookie": cookie} if cookie else {})}
+        if request_pacer:
+            request_pacer.wait()
+        response = httpx.get("https://api.bilibili.com/x/player/pagelist",
+            params={"bvid": bvid}, headers=attempt_headers, timeout=20, trust_env=False)
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("code") == -101:
+            raise CookieRequiredError("Bilibili page list API requires login.")
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            raise RuntimeError(f"Bilibili page list API 返回异常：{payload.get('message') if isinstance(payload, dict) else payload}")
+        data = payload.get("data")
+        if not isinstance(data, list):
+            raise RuntimeError("Bilibili page list API 未返回有效 data。")
+        return [item for item in data if isinstance(item, dict)]
+    return extract(selected_cookie) if selected_cookie is not None else run_with_cookie_fallback(extract, cookie)
 
 
 async def _resolve_view_payload(
@@ -816,10 +955,68 @@ async def _resolve_view_payload(
         raise
     except (httpx.HTTPError, RuntimeError, ValueError) as error:
         # The View API only adds season/part details; Bilibili throttles it (HTTP 412) much sooner
-        # than yt-dlp's own extraction. Losing it must not fail the import: fall back to the single
-        # video yt-dlp already described.
-        logging.getLogger(__name__).warning("Bilibili View API unavailable for %s, importing as a single video: %s", bvid, error)
+        # than yt-dlp's own extraction. Losing it must not fail the import: keep whatever yt-dlp
+        # already described (an anthology part is expanded back to its full playlist afterwards).
+        logging.getLogger(__name__).warning("Bilibili View API unavailable for %s, importing without season details: %s", bvid, error)
         return bvid, {}
+
+
+def _is_anthology_part(payload: dict[str, object]) -> bool:
+    """判断 yt-dlp 返回的是否为多 P 视频中的某一 P。
+
+    链接带 ``?p=N``（N > 1）时 yt-dlp 会把 ``page_number``/URL 里的页码带出来；
+    yt-dlp 也会给分 P 视频的 ``id`` 追加 ``_pN`` 后缀（含 P1）。两条线索任一
+    命中即可确认需要改用根链接展开完整播放列表。
+
+    Args:
+        payload: yt-dlp 返回的元数据。
+
+    Returns:
+        是分 P 视频的某一 P 则返回 ``True``。
+    """
+    if _extract_page(payload) > 1:
+        return True
+    return any(
+        re.fullmatch(r"BV[a-zA-Z0-9]{10}_p\d+", _as_text(payload.get(key)))
+        for key in ("id", "display_id")
+    )
+
+
+def _titled_playlist_entries(
+    payload: dict[str, object],
+    *,
+    original_payload: dict[str, object],
+) -> list[dict[str, object]]:
+    """读取播放列表条目，并用系列元数据补全 flat 条目缺失的标题/封面/时长。
+
+    flat 模式的条目只有 URL（``?p=N``），没有标题、封面和时长；用系列标题
+    拼出 ``"<系列标题> (P<N>)"``，并复用用户粘贴的那一 P 的封面和时长，
+    避免降级模式下视频卡片只剩一个 BV 号、封面空白。
+
+    Args:
+        payload: 根链接解析得到的播放列表元数据。
+        original_payload: 用户原始链接解析得到的单 P 元数据（用于补齐元信息）。
+
+    Returns:
+        标准化条目列表。
+    """
+    entries = [entry for entry in payload.get("entries", []) if isinstance(entry, dict)]
+    series_title = _as_text(payload.get("title"))
+    thumbnail = _as_text(payload.get("thumbnail")) or _as_text(original_payload.get("thumbnail"))
+    original_page = _extract_page(original_payload)
+    original_duration = _as_int(original_payload.get("duration"))
+    enriched: list[dict[str, object]] = []
+    for entry in entries:
+        page = _extract_page(entry)
+        item = dict(entry)
+        if not _as_text(item.get("title")) and series_title:
+            item["title"] = f"{series_title} (P{page})"
+        if not _as_text(item.get("thumbnail")) and thumbnail:
+            item["thumbnail"] = thumbnail
+        if _as_int(item.get("duration")) <= 0 and original_duration and page == original_page:
+            item["duration"] = original_duration
+        enriched.append(item)
+    return enriched
 
 
 def _linked_video_from_payload(payload: dict[str, object], *, fallback_url: str) -> LinkedVideo:

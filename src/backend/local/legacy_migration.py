@@ -37,7 +37,7 @@ def select_legacy_directory() -> str | None:
     root.withdraw()
     root.attributes("-topmost", True)
     try:
-        selected = filedialog.askdirectory(title="选择旧版 VSummary 目录", parent=root, mustexist=True)
+        selected = filedialog.askdirectory(title="选择旧版目录", parent=root, mustexist=True)
     finally:
         root.destroy()
     return str(Path(selected).resolve()) if selected else None
@@ -150,7 +150,7 @@ class LegacyMigrationService:
     def inspect(self, selected: Path, *, convert_hardlinks: bool = False) -> dict[str, Any]:
         roots = find_legacy_roots(selected)
         if not roots:
-            raise ValueError("所选目录或其直接子目录中没有旧版 VSummary 数据")
+            raise ValueError("所选目录或其直接子目录中没有旧版数据")
         if len(roots) > 1:
             return {"candidates": [str(path) for path in roots]}
         preview = inspect_legacy_root(roots[0], self._blobs, convert_hardlinks=convert_hardlinks)
@@ -160,7 +160,7 @@ class LegacyMigrationService:
     def create_run(self, selected: Path, *, include_data: list[str], convert_hardlinks: bool = False) -> dict[str, Any]:
         preview = self.inspect(selected, convert_hardlinks=convert_hardlinks)
         if "candidates" in preview:
-            raise ValueError("请选择一个明确的旧版 VSummary 根目录")
+            raise ValueError("请选择一个明确的旧版根目录")
         invalid = set(include_data) - COPYABLE_DATA_DIRECTORIES
         if invalid:
             raise ValueError(f"不支持迁移的数据目录：{', '.join(sorted(invalid))}")

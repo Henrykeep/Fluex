@@ -323,7 +323,7 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
             export_path = Path(result["output_path"])
             self.assertTrue(export_path.is_file())
             exported = client.read_export_resource(result["resource_date"], result["filename"])
-            self.assertIn("# VSummary export: agent-transformer", exported)
+            self.assertIn("# Fluex export: agent-transformer", exported)
             self.assertIn("<!-- video_id: BV1 -->", exported)
             self.assertIn(large_markdown, exported)
 
@@ -399,7 +399,7 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("", result["resource_uri"])
             self.assertNotIn("resource_link", result)
             self.assertTrue(requested_path.is_file())
-            self.assertIn("# VSummary export: agent-transformer", requested_path.read_text(encoding="utf-8"))
+            self.assertIn("# Fluex export: agent-transformer", requested_path.read_text(encoding="utf-8"))
 
     async def test_delete_series_uses_existing_backend_delete_api(self) -> None:
         seen_paths: list[str] = []

@@ -17,6 +17,10 @@ from backend.core.concurrency import request_slot
 from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import (
     SemanticScorer,
 )
+from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+    embedding_models_endpoint,
+    normalize_embedding_endpoint,
+)
 
 
 class ModelApiError(RuntimeError):
@@ -25,6 +29,21 @@ class ModelApiError(RuntimeError):
         self.code = code
         self.retryable = retryable
         self.retry_after = retry_after
+
+
+def _validate_http_endpoint(endpoint: str) -> tuple[str, str, str]:
+    """Return (scheme, netloc, path) for an absolute HTTP URL."""
+    uri = urlsplit(endpoint.strip())
+    if (
+        uri.scheme not in {"http", "https"}
+        or not uri.netloc
+        or uri.query
+        or uri.fragment
+    ):
+        raise ValueError(
+            "Model API endpoint must be an absolute HTTP URL without query or fragment."
+        )
+    return uri.scheme, uri.netloc, uri.path
 
 
 @dataclass(frozen=True)
@@ -36,16 +55,7 @@ class ModelApiSettings:
     dimensions: int | None = None
 
     def __post_init__(self):
-        uri = urlsplit(self.endpoint)
-        if (
-            uri.scheme not in {"http", "https"}
-            or not uri.netloc
-            or uri.query
-            or uri.fragment
-        ):
-            raise ValueError(
-                "Model API endpoint must be an absolute HTTP URL without query or fragment."
-            )
+        _validate_http_endpoint(self.endpoint)
         if (
             not self.model.strip()
             or not self.api_key.strip()
@@ -119,10 +129,12 @@ class ApiEmbedding(BaseEmbedding):
         super().__init__(model_name=settings.model, embed_batch_size=batch_size)
         self._settings = settings
         self._client = client or httpx.Client()
+        self._client_is_owned = client is None
         self._dimensions = settings.dimensions
 
     def close(self):
-        self._client.close()
+        if self._client_is_owned:
+            self._client.close()
 
     def _get_query_embedding(self, query: str) -> list[float]:
         return self._get_text_embedding(query)
@@ -180,9 +192,11 @@ class ApiReranker(SemanticScorer):
     ):
         self.settings = settings
         self.client = client or httpx.Client()
+        self._client_is_owned = client is None
 
     def close(self):
-        self.client.close()
+        if self._client_is_owned:
+            self.client.close()
 
     def score(self, *, query: str, texts: list[str]) -> list[float]:
         if not texts:

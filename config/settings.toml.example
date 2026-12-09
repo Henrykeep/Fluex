@@ -79,7 +79,8 @@ planner_transport = "structured"
 
 # Agent 检索设置。
 [agent_retrieval]
-# 向量模型供应商。目前默认使用 FastEmbed，避免依赖 PyTorch。
+# 向量模型供应商："fastembed" 本地懒加载；"openai_compatible" 调云端
+# OpenAI-compatible /v1/embeddings，2C4G 服务器可避免本地模型常驻内存。
 embedding_provider = "fastembed"
 # 向量模型名称。
 embedding_model = "BAAI/bge-small-zh-v1.5"
@@ -91,6 +92,10 @@ embedding_batch_size = 8
 max_hits = 5
 # 是否启用 reranker 重排。开启后会先召回更多候选再做语义重排。
 rerank_enabled = false
+
+# openai_compatible 必填：完整的 embeddings 请求地址与正向量维度。
+# embedding_endpoint = "https://example.com/v1/embeddings"
+# embedding_dimensions = 1536
 
 # 生成任务并发设置。
 [generation]

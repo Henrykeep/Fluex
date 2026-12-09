@@ -15,7 +15,7 @@ export function WorkspaceScopeBar({ series, video, onOpenList }) {
       type="button"
       onClick={onOpenList}
       aria-label={canSwitch ? "打开视频列表切换" : "打开视频列表"}
-      className="mx-3 mt-2 flex min-w-0 shrink-0 items-center gap-2 rounded-xl border border-line/80 bg-surface px-3 py-2 text-left shadow-xs transition-colors hover:border-accent/40 md:mx-4"
+      className="mx-3 mt-2 flex min-h-[40px] min-w-0 shrink-0 items-center gap-2 rounded-xl border border-line/80 bg-surface px-3 py-2 text-left shadow-xs transition-colors hover:border-accent/40 md:mx-4"
     >
       <Icon size={15} className="shrink-0 text-accent" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate text-sm">

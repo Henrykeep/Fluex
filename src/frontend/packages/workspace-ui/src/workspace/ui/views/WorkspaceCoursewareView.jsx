@@ -263,7 +263,7 @@ export function WorkspaceCoursewareView({
     activeSlideIndex !== null ? (slides[activeSlideIndex] ?? null) : null;
 
   return (
-    <div className="flex flex-col gap-4 pb-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 pb-8">
       {error ? (
         <p
           role="alert"

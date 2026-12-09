@@ -311,7 +311,7 @@ class AgentRetrievalSettings:
     """Agent RAG 检索相关参数。
 
     Attributes:
-        embedding_provider: embedding 提供方（当前仅 `fastembed`）。
+        embedding_provider: embedding 提供方（`fastembed` / `openai_compatible`）。
         embedding_model: embedding 模型仓库 ID。
         embedding_device: embedding 计算设备，取值 `auto` / `cpu` / `gpu`。
         embedding_batch_size: 批处理大小。
@@ -335,15 +335,35 @@ class AgentRetrievalSettings:
     rerank_api_key: str = ""
 
     def __post_init__(self):
-        from backend.video_summary.infrastructure.rag.agent_memory.api_models import ModelApiSettings
         if self.embedding_provider == "openai_compatible":
             if self.embedding_dimensions is None:
                 raise ValueError("API embedding requires embedding_dimensions.")
-            ModelApiSettings(self.embedding_endpoint, self.embedding_model, self.embedding_api_key,
-                self.api_timeout_seconds, self.embedding_dimensions)
+            if not self.embedding_model.strip():
+                raise ValueError("API embedding requires a model.")
+            from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+                normalize_embedding_endpoint,
+            )
+
+            normalized_endpoint = normalize_embedding_endpoint(self.embedding_endpoint)
+            if self.embedding_api_key.strip():
+                from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+                    ModelApiSettings,
+                )
+
+                ModelApiSettings(
+                    normalized_endpoint,
+                    self.embedding_model,
+                    self.embedding_api_key,
+                    self.api_timeout_seconds,
+                    self.embedding_dimensions,
+                )
         if self.rerank_provider not in {"fastembed", "api"}:
             raise ValueError("Unsupported agent_retrieval.rerank_provider.")
         if self.rerank_enabled and self.rerank_provider == "api":
+            from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+                ModelApiSettings,
+            )
+
             ModelApiSettings(self.rerank_endpoint, self.rerank_model, self.rerank_api_key, self.api_timeout_seconds)
 
 
@@ -990,6 +1010,42 @@ def replace_agent_retrieval_runtime_settings(
     )
 
 
+def replace_agent_retrieval_embedding_profile_settings(
+    settings: AppSettings,
+    *,
+    embedding_provider: str,
+    embedding_model: str,
+    embedding_endpoint: str = "",
+    embedding_dimensions: int | None = None,
+) -> AppSettings:
+    """派生替换 embedding profile；profile 任一变化都会让既有向量索引失效。"""
+    normalized_provider = _normalize_embedding_provider(embedding_provider)
+    normalized_model = _normalize_non_empty_string(
+        embedding_model,
+        default=DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL,
+    )
+    normalized_endpoint = embedding_endpoint.strip()
+    normalized_dimensions = (
+        _normalize_positive_int(
+            embedding_dimensions,
+            default=1,
+            field_name="agent_retrieval.embedding_dimensions",
+        )
+        if embedding_dimensions is not None
+        else None
+    )
+    return replace(
+        settings,
+        agent_retrieval=replace(
+            settings.agent_retrieval,
+            embedding_provider=normalized_provider,
+            embedding_model=normalized_model,
+            embedding_endpoint=normalized_endpoint,
+            embedding_dimensions=normalized_dimensions,
+        ),
+    )
+
+
 def replace_agent_context_window_tokens(settings: AppSettings, window_tokens: int) -> AppSettings:
     """派生替换 LLM 上下文窗口大小（已校验正整数）的 `AppSettings`。"""
     normalized_window_tokens = _normalize_positive_int(
@@ -1604,6 +1660,7 @@ class EnvSettings:
     hf_endpoint: str = ""
     dashscope_api_key: str = ""
     deepgram_api_key: str = ""
+    embedding_api_key: str = ""
 
 
 def load_env_settings(root_dir: Path) -> EnvSettings:
@@ -1617,6 +1674,7 @@ def load_env_settings(root_dir: Path) -> EnvSettings:
         hf_endpoint=values.get("HF_ENDPOINT", "").strip(),
         dashscope_api_key=values.get("DASHSCOPE_API_KEY", "").strip(),
         deepgram_api_key=values.get("DEEPGRAM_API_KEY", "").strip(),
+        embedding_api_key=values.get("EMBEDDING_API_KEY", "").strip(),
     )
 
 
@@ -1632,6 +1690,7 @@ def save_env_settings(root_dir: Path, settings: EnvSettings) -> None:
         "HF_ENDPOINT": settings.hf_endpoint.strip(),
         "DASHSCOPE_API_KEY": settings.dashscope_api_key.strip(),
         "DEEPGRAM_API_KEY": settings.deepgram_api_key.strip(),
+        "EMBEDDING_API_KEY": settings.embedding_api_key.strip(),
     }
     next_lines: list[str] = []
     seen_keys: set[str] = set()

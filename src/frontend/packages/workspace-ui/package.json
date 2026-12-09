@@ -2,7 +2,7 @@
   "name": "@alpha03123/vsummary-workspace-ui",
   "version": "0.5.0-alpha.28",
   "private": false,
-  "description": "Reusable product-neutral workspace components for VSummary shells",
+  "description": "Reusable product-neutral workspace components for Fluex shells",
   "license": "Apache-2.0",
   "readme": "README.md",
   "type": "module",

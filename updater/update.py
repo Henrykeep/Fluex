@@ -305,7 +305,7 @@ def apply_prepared_update(root: Path) -> UpdateResult:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Update packaged vsummary installation.")
+    parser = argparse.ArgumentParser(description="Update packaged Fluex installation.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--variant", choices=("cpu", "gpu"), default=None)

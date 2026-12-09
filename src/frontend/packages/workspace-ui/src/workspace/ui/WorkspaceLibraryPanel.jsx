@@ -833,8 +833,8 @@ export function WorkspaceLibraryPanel({
     <section className="flex flex-col h-full w-full bg-transparent relative">
 
       {/* Sidebar Header */}
-      <div className="p-5 pb-4 border-b border-line/80 flex-shrink-0">
-        <div className="mb-3 flex items-center justify-between gap-2 pr-10 md:pr-0">
+      <div className="workspace-sidebar-header p-5 pb-4 border-b border-line/80 flex-shrink-0">
+        <div className="mb-3 flex items-center justify-between gap-2 pr-11 lg:pr-0">
           <button
             type="button"
             className="-ml-2 inline-flex h-8 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-subtle transition-colors hover:bg-soft hover:text-strong"

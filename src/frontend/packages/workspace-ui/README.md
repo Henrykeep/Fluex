@@ -1,6 +1,6 @@
-# VSummary Workspace UI
+# Fluex Workspace UI
 
-Reusable product-neutral workspace components for VSummary shells.
+Reusable product-neutral workspace components for Fluex shells.
 
 Install the preview package from GitHub Packages:
 

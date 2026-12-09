@@ -696,7 +696,51 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
             self.assertIn("DEEPGRAM_API_KEY=new-deepgram-key", dotenv)
 
-    def test_deepgram_connection_test_uses_auth_grant_without_persisting(self) -> None:
+    def test_deepgram_api_key_can_be_cleared_with_explicit_empty_value(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "DASHSCOPE_API_KEY=dashscope-key\nDEEPGRAM_API_KEY=old-deepgram-key\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded=set()),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                asr_provider="deepgram",
+                asr_cloud_model="nova-3",
+                asr_base_url="https://api.deepgram.com",
+                asr_api_key="",
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+            self.assertFalse(updated.has_asr_api_key)
+            self.assertEqual(updated.asr_api_key_masked, "")
+            self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
+            self.assertIn("\nDEEPGRAM_API_KEY=\n", "\n" + dotenv)
+            self.assertNotIn("old-deepgram-key", dotenv)
+
+    def test_deepgram_connection_test_uses_token_details_without_persisting(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root_dir = Path(temp_dir)
             (root_dir / "config").mkdir(parents=True, exist_ok=True)
@@ -708,9 +752,9 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             config_path.write_text(_sample_settings_toml(), encoding="utf-8")
             calls = []
 
-            def fake_post(url, **kwargs):
+            def fake_get(url, **kwargs):
                 calls.append((url, kwargs))
-                return httpx.Response(200, json={"access_token": "temporary-token", "expires_in": 86400})
+                return httpx.Response(200, json={"subject": "account", "scopes": ["account:write"]})
 
             service = SettingsService(
                 config_path=config_path,
@@ -719,8 +763,8 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             )
 
             with patch(
-                "backend.video_summary.infrastructure.config.settings_service.httpx.post",
-                side_effect=fake_post,
+                "backend.video_summary.infrastructure.config.settings_service.httpx.get",
+                side_effect=fake_get,
             ):
                 message = service.test_asr_settings(
                     asr_provider="deepgram",
@@ -731,11 +775,11 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
 
             url, kwargs = calls[0]
             self.assertEqual(message, "Deepgram ASR 连接正常。")
-            self.assertEqual(url, "https://api.deepgram.com/v1/auth/grant")
+            self.assertEqual(url, "https://api.deepgram.com/v1/auth/token")
             self.assertEqual(kwargs["headers"], {"Authorization": "Token deepgram-key"})
-            self.assertEqual(kwargs["json"], {})
+            self.assertNotIn("json", kwargs)
             self.assertEqual(config_path.read_text(encoding="utf-8"), _sample_settings_toml())
-            self.assertNotIn("temporary-token", (root_dir / ".env").read_text(encoding="utf-8"))
+            self.assertNotIn("account:write", (root_dir / ".env").read_text(encoding="utf-8"))
 
     def test_deepgram_connection_test_explains_invalid_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -751,7 +795,7 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             )
 
             with patch(
-                "backend.video_summary.infrastructure.config.settings_service.httpx.post",
+                "backend.video_summary.infrastructure.config.settings_service.httpx.get",
                 return_value=httpx.Response(401),
             ):
                 with self.assertRaisesRegex(RuntimeError, "Deepgram API Key 无效"):
@@ -786,6 +830,383 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             dotenv = (root_dir / ".env").read_text(encoding="utf-8")
             self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
             self.assertIn("DEEPGRAM_API_KEY=deepgram-key", dotenv)
+
+    def test_cloud_embedding_settings_persist_and_isolate_api_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "\n".join([
+                    "OPENAI_API_KEY=openai-key",
+                    "DASHSCOPE_API_KEY=dashscope-key",
+                    "DEEPGRAM_API_KEY=deepgram-key",
+                    "EMBEDDING_API_KEY=old-embedding-key",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded=set()),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_device="cpu",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_model="text-embedding-test",
+                rag_embedding_endpoint="https://embedding.example/v1/embeddings",
+                rag_embedding_dimensions=4,
+                rag_embedding_api_key="new-embedding-key",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            rendered = config_path.read_text(encoding="utf-8")
+            dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+            self.assertEqual(updated.rag_embedding_provider, "openai_compatible")
+            self.assertEqual(updated.rag_embedding_model, "text-embedding-test")
+            self.assertEqual(updated.rag_embedding_endpoint, "https://embedding.example/v1/embeddings")
+            self.assertEqual(updated.rag_embedding_dimensions, 4)
+            self.assertTrue(updated.has_rag_embedding_api_key)
+            self.assertEqual(updated.rag_embedding_api_key_masked, "new-*********-key")
+            self.assertIn('embedding_provider = "openai_compatible"', rendered)
+            self.assertIn('embedding_endpoint = "https://embedding.example/v1/embeddings"', rendered)
+            self.assertIn("embedding_dimensions = 4", rendered)
+            self.assertIn("OPENAI_API_KEY=openai-key", dotenv)
+            self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
+            self.assertIn("DEEPGRAM_API_KEY=deepgram-key", dotenv)
+            self.assertIn("EMBEDDING_API_KEY=new-embedding-key", dotenv)
+
+    def test_cloud_embedding_save_with_absent_asr_key_preserves_cloud_asr_keys(self) -> None:
+        for asr_provider in ("aliyun_bailian", "deepgram"):
+            with self.subTest(asr_provider=asr_provider):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    root_dir = Path(temp_dir)
+                    (root_dir / "config").mkdir(parents=True, exist_ok=True)
+                    (root_dir / ".env").write_text(
+                        "\n".join([
+                            "OPENAI_API_KEY=openai-key",
+                            "DASHSCOPE_API_KEY=dashscope-key",
+                            "DEEPGRAM_API_KEY=deepgram-key",
+                            "EMBEDDING_API_KEY=old-embedding-key",
+                        ]) + "\n",
+                        encoding="utf-8",
+                    )
+                    config_path = root_dir / "config" / "settings.toml"
+                    config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+                    service = SettingsService(
+                        config_path=config_path,
+                        root_dir=root_dir,
+                        faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                        rag_model_manager=FakeRagModelManager(downloaded=set()),
+                    )
+
+                    updated = service.update_workspace_settings(
+                        theme="light",
+                        show_takeaways=True,
+                        transcript_enhancement_enabled=True,
+                        asr_provider=asr_provider,
+                        asr_model_quality="large-v3-turbo",
+                        transcription_mode="accurate",
+                        asr_cloud_model="nova-3" if asr_provider == "deepgram" else "paraformer-v2",
+                        asr_base_url="https://api.deepgram.com" if asr_provider == "deepgram" else "https://dashscope.aliyuncs.com",
+                        asr_api_key=None,
+                        rag_embedding_device="cpu",
+                        rag_embedding_provider="openai_compatible",
+                        rag_embedding_model="text-embedding-test",
+                        rag_embedding_endpoint="https://embedding.example/v1/embeddings",
+                        rag_embedding_dimensions=4,
+                        rag_embedding_api_key="new-embedding-key",
+                        rag_max_hits=5,
+                        rag_rerank_enabled=False,
+                        window_tokens=1_000_000,
+                        answer_detail_level="medium",
+                        reasoning_effort="medium",
+                        video_generation_concurrency=1,
+                        web_search_enabled=False,
+                    )
+
+                    dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+                    self.assertEqual(updated.asr_provider, asr_provider)
+                    self.assertIn("DASHSCOPE_API_KEY=dashscope-key", dotenv)
+                    self.assertIn("DEEPGRAM_API_KEY=deepgram-key", dotenv)
+                    self.assertIn("EMBEDDING_API_KEY=new-embedding-key", dotenv)
+
+    def test_local_embedding_save_clears_cloud_only_profile_fields_without_touching_other_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "OPENAI_API_KEY=openai-key\nEMBEDDING_API_KEY=embedding-key\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded={"reranker"}),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_device="cpu",
+                rag_embedding_provider="fastembed",
+                rag_embedding_model="BAAI/bge-small-zh-v1.5",
+                rag_embedding_endpoint="ignored-in-local",
+                rag_embedding_dimensions=99,
+                rag_embedding_api_key=None,
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            dotenv = (root_dir / ".env").read_text(encoding="utf-8")
+            rendered = config_path.read_text(encoding="utf-8")
+            self.assertEqual(updated.rag_embedding_provider, "fastembed")
+            self.assertEqual(updated.rag_embedding_dimensions, None)
+            self.assertEqual(updated.rag_embedding_endpoint, "")
+            self.assertIn("OPENAI_API_KEY=openai-key", dotenv)
+            self.assertIn("EMBEDDING_API_KEY=embedding-key", dotenv)
+            self.assertIn('embedding_provider = "fastembed"', rendered)
+            self.assertNotIn("embedding_dimensions", rendered)
+
+    def test_cloud_embedding_requires_complete_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded={"reranker"}),
+            )
+
+            with self.assertRaisesRegex(SettingsValidationError, "Embedding 向量维度"):
+                service.update_workspace_settings(
+                    theme="light",
+                    show_takeaways=True,
+                    transcript_enhancement_enabled=True,
+                    asr_model_quality="large-v3-turbo",
+                    transcription_mode="accurate",
+                    rag_embedding_device="cpu",
+                    rag_embedding_provider="openai_compatible",
+                    rag_embedding_model="text-embedding-test",
+                    rag_embedding_endpoint="https://embedding.example/v1/embeddings",
+                    rag_embedding_dimensions=None,
+                    rag_embedding_api_key="key",
+                    rag_max_hits=5,
+                    rag_rerank_enabled=False,
+                    window_tokens=1_000_000,
+                    answer_detail_level="medium",
+                    reasoning_effort="medium",
+                    video_generation_concurrency=1,
+                    web_search_enabled=False,
+                )
+
+    def test_cloud_embedding_save_normalizes_base_url_to_embeddings_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("EMBEDDING_API_KEY=saved-key\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded={"reranker"}),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_device="cpu",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_endpoint="https://emrank.tech/v1/",
+                rag_embedding_dimensions=1024,
+                rag_embedding_api_key=None,
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            self.assertEqual(updated.rag_embedding_endpoint, "https://emrank.tech/v1/embeddings")
+            self.assertIn(
+                'embedding_endpoint = "https://emrank.tech/v1/embeddings"',
+                config_path.read_text(encoding="utf-8"),
+            )
+
+    def test_cloud_embedding_save_accepts_new_key_when_env_key_is_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded={"reranker"}),
+            )
+
+            updated = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_device="cpu",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_endpoint="https://emrank.tech/v1",
+                rag_embedding_dimensions=1024,
+                rag_embedding_api_key="new-embedding-key",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="medium",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+
+            self.assertEqual(updated.rag_embedding_provider, "openai_compatible")
+            self.assertTrue(updated.has_rag_embedding_api_key)
+            self.assertIn("EMBEDDING_API_KEY=new-embedding-key", (root_dir / ".env").read_text(encoding="utf-8"))
+
+    def test_embedding_connection_and_model_discovery_accept_base_url(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("EMBEDDING_API_KEY=saved-key\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+            requested_paths: list[str] = []
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                requested_paths.append(request.url.path)
+                if request.url.path == "/v1/embeddings":
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"index": 0, "embedding": [1.0, 2.0, 3.0, 4.0]}]},
+                    )
+                if request.url.path == "/v1/models":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "object": "list",
+                            "data": [
+                                {
+                                    "id": "BAAI/bge-m3",
+                                    "kind": "embedding",
+                                    "default_dimensions": 1024,
+                                    "supported_dimensions": [1024],
+                                    "owned_by": "BAAI",
+                                },
+                                {
+                                    "id": "cloudflare/clef",
+                                    "kind": "decision",
+                                    "default_dimensions": None,
+                                    "supported_dimensions": [],
+                                },
+                            ],
+                        },
+                    )
+                return httpx.Response(404)
+
+            service._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+
+            message = service.test_embedding_settings(
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_endpoint="https://emrank.tech/v1",
+                rag_embedding_dimensions=4,
+                rag_embedding_api_key=None,
+            )
+            models = service.list_embedding_models(
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://emrank.tech/v1",
+                rag_embedding_api_key=None,
+            )
+
+            self.assertEqual(message, "云端 Embedding 连接正常。")
+            self.assertEqual([model.id for model in models], ["BAAI/bge-m3"])
+            self.assertEqual(models[0].default_dimensions, 1024)
+            self.assertEqual(requested_paths, ["/v1/embeddings", "/v1/models"])
+
+    def test_embedding_connection_test_does_not_persist_and_reports_dimension_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("EMBEDDING_API_KEY=saved-key\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            original_settings = _sample_settings_toml()
+            config_path.write_text(original_settings, encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+            service._http_client = httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(
+                        200,
+                        json={"data": [{"index": 0, "embedding": [1.0]}]},
+                    )
+                )
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "向量维度"):
+                service.test_embedding_settings(
+                    rag_embedding_provider="openai_compatible",
+                    rag_embedding_model="text-embedding-test",
+                    rag_embedding_endpoint="https://embedding.example/v1/embeddings",
+                    rag_embedding_dimensions=4,
+                    rag_embedding_api_key=None,
+                )
+
+            self.assertEqual(config_path.read_text(encoding="utf-8"), original_settings)
+            self.assertEqual((root_dir / ".env").read_text(encoding="utf-8"), "EMBEDDING_API_KEY=saved-key\n")
 
 
 class FakeFasterWhisperModelManager:

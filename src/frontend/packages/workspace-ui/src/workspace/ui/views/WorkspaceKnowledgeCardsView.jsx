@@ -127,7 +127,7 @@ export function WorkspaceKnowledgeCardsView({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
       <WorkspaceFeedbackBanner feedback={knowledgeCardsFeedback} onDismiss={onClearKnowledgeCardsFeedback} />
       <div className="flex justify-end">
         <button
@@ -139,7 +139,7 @@ export function WorkspaceKnowledgeCardsView({
           重新生成知识卡片
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @[680px]:grid-cols-2 @[1080px]:grid-cols-3">
         {knowledgeCards.cards.map((card) => (
           <article
             key={card.id}

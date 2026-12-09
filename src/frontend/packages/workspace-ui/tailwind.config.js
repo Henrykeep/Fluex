@@ -15,8 +15,8 @@ export default {
       fontFamily: {
         // Latin glyphs from IBM Plex Sans; Chinese falls through to each platform's best UI font.
         // `display` is kept as an alias so headings share the body face instead of a second family.
-        sans: ['"IBM Plex Sans"', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Noto Sans SC"', '"Segoe UI"', 'sans-serif'],
-        display: ['"IBM Plex Sans"', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Noto Sans SC"', '"Segoe UI"', 'sans-serif'],
+        sans: ['var(--workspace-font-sans)'],
+        display: ['var(--workspace-font-display)'],
       },
       borderRadius: {
         // Three radii: controls 12px (xl), cards 16px (2xl/3xl), outer panels 20px (4xl/5xl).

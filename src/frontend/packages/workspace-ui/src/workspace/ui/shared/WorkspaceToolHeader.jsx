@@ -43,7 +43,7 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
   const enabledActions = exportActions.filter((action) => action.enabled);
   const disabledReason = exportActions.find((action) => !action.enabled)?.disabledReason ?? "当前内容不可导出";
   const disabled = enabledActions.length === 0;
-  const className = "inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-2 text-xs font-medium transition";
+  const className = "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2 text-xs font-medium transition";
 
   useOutsidePointerUp(open, [menuRef], () => setOpen(false));
 
@@ -53,10 +53,11 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
         type="button"
         disabled
         title={disabledReason}
+        aria-label={buttonLabel}
         className={`${className} cursor-not-allowed text-faint opacity-50`}
       >
         <Download size={14} />
-        {buttonLabel}
+        <span className="hidden @[380px]:inline">{buttonLabel}</span>
         <ChevronDown size={13} />
       </button>
     );
@@ -67,10 +68,12 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
+        title={buttonLabel}
+        aria-label={buttonLabel}
         className={`${className} text-subtle hover:bg-soft hover:text-strong`}
       >
         <Download size={14} />
-        {buttonLabel}
+        <span className="hidden @[380px]:inline">{buttonLabel}</span>
         <ChevronDown size={13} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open ? (

@@ -58,11 +58,11 @@ export function WorkspaceSeriesOverviewView({
   }
 
   return (
-    // Same width and right alignment as WorkspaceContentOutline's two-column grid (48rem text + outline + gap),
-    // so each video's summary gets the single-video width instead of being squeezed into max-w-3xl.
+    // Let each video's WorkspaceContentOutline use the full pane width so its reading column
+    // centers in wide/fullscreen panes instead of being pinned right or squeezed into max-w-3xl.
     // The reading pane removes its top padding for this view (so the sticky title meets the panel header);
     // --content-sticky-gap gives the desktop outline that space back.
-    <div style={{ "--content-sticky-gap": "1rem" }} className="ml-auto flex w-full max-w-[calc(48rem+11rem+10rem)] flex-col gap-8 pb-24">
+    <div style={{ "--content-sticky-gap": "1rem" }} className="flex w-full flex-col gap-8 pb-24">
       {/* z-40 keeps the scope dropdown above the sticky z-30 video titles below. */}
       <div className="relative z-40 flex border-b border-line/80 pb-5">
         <WorkspaceVideoScopePicker
@@ -80,7 +80,7 @@ export function WorkspaceSeriesOverviewView({
             <article
               id={`series-overview-${video.id}`}
               key={video.id}
-              className="workspace-muted-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4"
+              className="workspace-muted-panel mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4"
             >
               <div className="min-w-0">
                 <h2 className="truncate text-base font-bold text-strong">{video.title}</h2>

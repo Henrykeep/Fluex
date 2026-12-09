@@ -76,7 +76,7 @@ def ensure_local_workspace_before_migration(session_factory) -> str | None:
             text(
                 "INSERT INTO workspaces "
                 "(id,owner_scope_id,title,row_version,created_at,updated_at) "
-                "VALUES (:id,'local-installation','VSummary',1,NOW(),NOW())"
+                "VALUES (:id,'local-installation','Fluex',1,NOW(),NOW())"
             ),
             {"id": workspace_id},
         )

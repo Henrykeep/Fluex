@@ -1,1 +1,1 @@
-"""MCP integration for VSummary."""
+"""MCP integration for Fluex."""

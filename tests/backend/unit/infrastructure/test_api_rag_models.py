@@ -1,7 +1,28 @@
 import httpx
 import pytest
 
-from backend.video_summary.infrastructure.rag.agent_memory.api_models import ApiEmbedding, ApiReranker, ModelApiError, ModelApiSettings
+from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+    ApiEmbedding,
+    ApiReranker,
+    ModelApiError,
+    ModelApiSettings,
+    embedding_models_endpoint,
+    normalize_embedding_endpoint,
+)
+
+
+def test_embedding_endpoint_accepts_base_url_and_full_url():
+    assert normalize_embedding_endpoint("https://emrank.tech/v1") == "https://emrank.tech/v1/embeddings"
+    assert normalize_embedding_endpoint("https://emrank.tech/v1/") == "https://emrank.tech/v1/embeddings"
+    assert normalize_embedding_endpoint("https://emrank.tech/v1/embeddings") == "https://emrank.tech/v1/embeddings"
+    assert normalize_embedding_endpoint("https://emrank.tech") == "https://emrank.tech/v1/embeddings"
+    assert normalize_embedding_endpoint("https://emrank.tech/v1/models") == "https://emrank.tech/v1/embeddings"
+
+
+def test_embedding_models_endpoint_is_derived_from_the_embeddings_url():
+    assert embedding_models_endpoint("https://emrank.tech/v1") == "https://emrank.tech/v1/models"
+    assert embedding_models_endpoint("https://emrank.tech/v1/embeddings") == "https://emrank.tech/v1/models"
+    assert embedding_models_endpoint("https://emrank.tech") == "https://emrank.tech/v1/models"
 
 
 def test_embedding_restores_input_order_and_checks_dimensions():
@@ -10,6 +31,21 @@ def test_embedding_restores_input_order_and_checks_dimensions():
         model = ApiEmbedding(ModelApiSettings("https://model.example/v1/embeddings", "embed", "key", dimensions=2),
             batch_size=2, client=client)
         assert model.get_text_embedding_batch(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+
+
+def test_shared_http_clients_are_not_closed_by_embedders():
+    with httpx.Client() as client:
+        embedding = ApiEmbedding(
+            ModelApiSettings("https://model.example/v1/embeddings", "embed", "key", dimensions=2),
+            batch_size=1,
+            client=client,
+        )
+        reranker = ApiReranker(ModelApiSettings("https://model.example/rerank", "rank", "key"), client=client)
+
+        embedding.close()
+        reranker.close()
+
+        assert not client.is_closed
 
 
 @pytest.mark.parametrize("data", [

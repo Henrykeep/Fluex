@@ -377,9 +377,18 @@ function MarkdownHeadingFour(props) {
   return <MarkdownHeading {...props} level={4} />;
 }
 
+function MarkdownTable({ node: _node, children, ...props }) {
+  return (
+    <div className="markdown-table-wrap">
+      <table {...props}>{children}</table>
+    </div>
+  );
+}
+
 const MARKDOWN_COMPONENTS = {
   a: MarkdownLink,
   img: MarkdownImage,
+  table: MarkdownTable,
   h1: MarkdownHeadingOne,
   h2: MarkdownHeadingTwo,
   h3: MarkdownHeadingThree,

@@ -131,7 +131,7 @@ def main() -> int:
     reporter = Reporter()
     dll_handles: list[object] = []
 
-    reporter.line("VSummary GPU runtime diagnosis")
+    reporter.line("Fluex GPU runtime diagnosis")
     reporter.line(f"package_root: {root}")
     reporter.line(f"python: {sys.executable}")
     reporter.line(f"python_version: {sys.version.replace(os.linesep, ' ')}")

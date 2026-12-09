@@ -14,7 +14,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class Base(DeclarativeBase):
-    """所有 VSummary 持久化模型的 Declarative 基类。"""
+    """所有 Fluex 持久化模型的 Declarative 基类。"""
 
 
 class TimestampedRow:

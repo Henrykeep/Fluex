@@ -55,7 +55,7 @@ export function createBackgroundController(chromeApi) {
   }
 
   function reportBackgroundError(error) {
-    console.error("VSummary side panel background error", error);
+    console.error("Fluex side panel background error", error);
   }
 
   function start() {

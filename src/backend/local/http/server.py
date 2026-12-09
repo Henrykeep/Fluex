@@ -87,7 +87,7 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
         if workspace_id is None:
             workspace_id = SqlControlPlaneRepository(sessions).create_workspace(
                 owner_scope_id="local-installation",
-                title="VSummary",
+                title="Fluex",
             )
         blob_store = FileBlobStore(data_root / "blobs")
         workspace = SqlVideoWorkspace(

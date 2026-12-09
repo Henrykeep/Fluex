@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { X } from "lucide-react";
+import { MessageSquare, X } from "lucide-react";
 
-import { WorkspaceChatPanel } from "./WorkspaceChatPanel";
+import { WorkspaceChatPanel, WorkspaceChatSessionManager } from "./WorkspaceChatPanel";
 
 export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = false, ...chatPanelProps }) {
   useEffect(() => {
@@ -56,7 +56,7 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
       {isOpen ? (
         <>
           <motion.div
-            className="fixed inset-0 z-30 bg-black/20"
+            className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[2px]"
             onClick={onClose}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -65,7 +65,7 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
             aria-hidden="true"
           />
           <motion.aside
-            className="workspace-panel fixed right-0 top-0 bottom-0 z-40 border-l border-line/80 shadow-xl"
+            className={`workspace-panel fixed right-0 top-0 bottom-0 z-40 flex flex-col shadow-2xl ${fullWidth ? "border-0" : "border-l border-line/80"}`}
             style={{ width: fullWidth ? "100%" : `min(${width}px, calc(100vw - 32px))` }}
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
@@ -87,17 +87,31 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
                 <div className="h-16 w-1 rounded-full bg-softer/90 transition-colors group-hover:bg-accent group-focus-visible:bg-accent dark:group-hover:bg-accent" />
               </div>
             ) : null}
-            <div className="flex items-center justify-end border-b border-line/70 px-4 py-2">
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="关闭对话"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors hover:bg-soft"
-              >
-                <X size={16} />
-              </button>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line/70 px-4 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
+              <div className="flex min-w-0 items-center gap-2 text-strong">
+                <MessageSquare size={16} className="shrink-0 text-accent" aria-hidden="true" />
+                <span className="truncate text-sm font-semibold">分析助手</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {chatPanelProps.onStartNewChat || chatPanelProps.chatSessions?.length ? (
+                  <WorkspaceChatSessionManager
+                    chatSessions={chatPanelProps.chatSessions}
+                    activeSessionId={chatPanelProps.activeSessionId}
+                    onSelectChatSession={chatPanelProps.onSelectChatSession}
+                    onStartNewChat={chatPanelProps.onStartNewChat}
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="关闭对话"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full text-subtle transition-colors hover:bg-soft hover:text-strong"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
-            <div className="h-[calc(100%-3rem)]">
+            <div className="min-h-0 flex-1 overflow-hidden">
               <WorkspaceChatPanel {...chatPanelProps} />
             </div>
           </motion.aside>

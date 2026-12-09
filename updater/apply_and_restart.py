@@ -81,7 +81,7 @@ def _background_process_flags() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apply a pending vsummary Pack update and restart.")
+    parser = argparse.ArgumentParser(description="Apply a pending Fluex Pack update and restart.")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--wait-for-pid", type=int, required=True)
     parser.add_argument("--variant", choices=("cpu", "gpu"), default=None)

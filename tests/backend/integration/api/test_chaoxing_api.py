@@ -83,6 +83,35 @@ class ChaoxingApiTests(unittest.TestCase):
         self.assertEqual(response.json(), {"status": "cancelled"})
         container.chaoxing_importer.cancel_init.assert_called_once_with()
 
+    def test_cookie_login_delegates_to_importer(self) -> None:
+        container = _build_container()
+        container.chaoxing_importer.init_with_cookie.return_value = True
+        cookie = "UID=42; vc3=token"
+
+        response = TestClient(create_app(container)).post(
+            "/api/linked/chaoxing/cookie",
+            json={"cookie": cookie},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"initialized": True, "message": "超星登录成功，Cookie 已写入服务器"},
+        )
+        container.chaoxing_importer.init_with_cookie.assert_called_once_with(cookie)
+
+    def test_cookie_login_returns_conflict_for_invalid_cookie(self) -> None:
+        container = _build_container()
+        container.chaoxing_importer.init_with_cookie.side_effect = ValueError("超星 Cookie 缺少 UID")
+
+        response = TestClient(create_app(container)).post(
+            "/api/linked/chaoxing/cookie",
+            json={"cookie": "bad"},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "超星 Cookie 缺少 UID")
+
 
 class _JobRepository:
     def __init__(self, *, conflict: bool) -> None:

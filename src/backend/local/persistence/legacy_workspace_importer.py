@@ -275,7 +275,7 @@ class LegacyWorkspaceImporter:
         workspace_id = (
             local_workspace_ids[0]
             if local_workspace_ids
-            else self._control.create_workspace(owner_scope_id="local-installation", title="VSummary")
+            else self._control.create_workspace(owner_scope_id="local-installation", title="Fluex")
         )
         self._record("workspace", key, "workspace", workspace_id, "imported")
         return workspace_id

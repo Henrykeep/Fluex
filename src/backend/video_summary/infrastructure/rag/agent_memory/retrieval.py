@@ -743,8 +743,18 @@ def _build_default_embed_model(root_dir: Path | None, model_http_client=None):
     settings = load_settings(root_dir / "config" / "settings.toml", root_dir)
     return _build_embed_model_from_settings(
         retrieval_settings=settings.agent_retrieval,
-        cache_dir=fastembed_model_roots(root_dir)[0],
-        model_path=find_local_fastembed_model(root_dir, settings.agent_retrieval.embedding_model, "embedding"),
+        cache_dir=(
+            fastembed_model_roots(root_dir)[0]
+            if settings.agent_retrieval.embedding_provider == "fastembed"
+            else None
+        ),
+        model_path=(
+            find_local_fastembed_model(
+                root_dir, settings.agent_retrieval.embedding_model, "embedding"
+            )
+            if settings.agent_retrieval.embedding_provider == "fastembed"
+            else None
+        ),
         model_http_client=model_http_client,
     )
 
@@ -761,8 +771,14 @@ def _build_embed_model_from_settings(
     当前仅支持 `fastembed` provider；其他 provider 抛 `ValueError`。
     """
     if retrieval_settings.embedding_provider == "openai_compatible":
-        from backend.video_summary.infrastructure.rag.agent_memory.api_models import ApiEmbedding, ModelApiSettings
-        return ApiEmbedding(ModelApiSettings(retrieval_settings.embedding_endpoint,
+        from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+            ApiEmbedding,
+            ModelApiSettings,
+        )
+        from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+            normalize_embedding_endpoint,
+        )
+        return ApiEmbedding(ModelApiSettings(normalize_embedding_endpoint(retrieval_settings.embedding_endpoint),
             retrieval_settings.embedding_model, retrieval_settings.embedding_api_key,
             retrieval_settings.api_timeout_seconds, retrieval_settings.embedding_dimensions),
             batch_size=retrieval_settings.embedding_batch_size, client=model_http_client)

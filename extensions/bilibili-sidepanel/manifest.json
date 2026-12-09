@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "VSummary B站总结",
+  "name": "Fluex B站总结",
   "version": "0.2.0",
   "minimum_chrome_version": "116",
-  "description": "在 Bilibili 视频页的侧边栏查看 VSummary 总结，支持云端 vsummary.net 和本机 VSummary。",
+  "description": "在 Bilibili 视频页的侧边栏查看 Fluex 总结，支持云端 vsummary.net 和本机 Fluex。",
   "permissions": [
     "sidePanel",
     "tabs",
@@ -48,7 +48,7 @@
     "open_in_tab": false
   },
   "action": {
-    "default_title": "VSummary B站总结",
+    "default_title": "Fluex B站总结",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"

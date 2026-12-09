@@ -157,7 +157,7 @@ export function WorkspaceNotesView({
   // ========== 新建视图 ==========
   if (viewState === "create") {
     return (
-      <div className="flex h-full flex-col gap-4 animate-in fade-in slide-in-from-right-4 duration-300">
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 animate-in fade-in slide-in-from-right-4 duration-300">
         <div className="flex items-center justify-between px-2">
           <WorkspaceBackButton
             onClick={() => setViewState("list")}
@@ -202,7 +202,7 @@ export function WorkspaceNotesView({
   // ========== 详情/编辑视图 ==========
   if (viewState === "detail" && selectedNote) {
     return (
-      <div className="flex h-full flex-col gap-4 animate-in fade-in slide-in-from-right-4 duration-300">
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 animate-in fade-in slide-in-from-right-4 duration-300">
         <div className="flex items-center justify-between px-2">
           <WorkspaceBackButton
             onClick={() => { setViewState("list"); setIsEditing(false); }}
@@ -231,7 +231,7 @@ export function WorkspaceNotesView({
               <>
                 <button
                   onClick={handleStartEdit}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-soft hover:text-strong"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-subtle hover:bg-soft hover:text-strong"
                   title="编辑"
                 >
                   <PencilLine size={15} />
@@ -240,7 +240,7 @@ export function WorkspaceNotesView({
                   onClick={() => handleDeleteNote(selectedNote.id)}
                   disabled={savingNote}
                   aria-label="删除笔记"
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-danger-subtle hover:text-danger"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-subtle hover:bg-danger-subtle hover:text-danger"
                   title="删除"
                 >
                   <Trash2 size={15} />
@@ -301,7 +301,7 @@ export function WorkspaceNotesView({
 
   // ========== 列表视图 (默认) ==========
   return (
-    <div className="flex h-full flex-col gap-3 animate-in fade-in slide-in-from-left-4 duration-300 @[480px]:gap-5">
+    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 animate-in fade-in slide-in-from-left-4 duration-300 @[480px]:gap-5">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-2">
         <div className="min-w-[7rem] flex-1">
           <h2 className="text-lg font-bold text-strong">全部笔记</h2>

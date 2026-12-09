@@ -1,7 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { X, Loader2, CheckCircle2, AlertCircle, FolderUp, Film, Search } from "lucide-react";
+import { X, Loader2, CheckCircle2, AlertCircle, FolderUp, Film, Search, QrCode } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { WorkspaceExpandableSelect,WorkspaceImportSelection,useWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
+
+function CookieStatusBadge({ status, message }) {
+  const configured = status === "configured";
+  const busy = status === "checking" || status === "saving" || status === "loading" || status === "idle";
+  const problem = status === "missing" || status === "error";
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${
+        configured
+          ? "border-success-border bg-success-subtle text-success"
+          : problem
+            ? "border-danger-border bg-danger-subtle text-danger"
+            : "border-line bg-soft text-subtle"
+      }`}
+    >
+      {busy ? (
+        <Loader2 size={13} className="animate-spin" />
+      ) : configured ? (
+        <CheckCircle2 size={13} />
+      ) : (
+        <AlertCircle size={13} />
+      )}
+      {message}
+    </span>
+  );
+}
 
 export function WorkspaceImportModal({
   mode = "series",
@@ -49,7 +75,20 @@ export function WorkspaceImportModal({
   const [selectedChaoxingCourseKey, setSelectedChaoxingCourseKey] = useState("");
   const [chaoxingLoading, setChaoxingLoading] = useState(false);
   const [externalCookieLoading, setExternalCookieLoading] = useState(false);
-  const [externalCookieConfigured, setExternalCookieConfigured] = useState(false);
+  const [bilibiliQr, setBilibiliQr] = useState(null);
+  const [bilibiliQrStatus, setBilibiliQrStatus] = useState("idle");
+  const [bilibiliQrMessage, setBilibiliQrMessage] = useState("");
+  const [bilibiliCookieStatus, setBilibiliCookieStatus] = useState("idle");
+  const [bilibiliCookieMessage, setBilibiliCookieMessage] = useState("");
+  const [externalCookieDraft, setExternalCookieDraft] = useState("");
+  const [externalCookieSaving, setExternalCookieSaving] = useState(false);
+  const [externalCookieStatus, setExternalCookieStatus] = useState("idle");
+  const [externalCookieStatusMessage, setExternalCookieStatusMessage] = useState("");
+  const [chaoxingCookieDraft, setChaoxingCookieDraft] = useState("");
+  const [chaoxingCookieSaving, setChaoxingCookieSaving] = useState(false);
+  const [chaoxingCookieMessage, setChaoxingCookieMessage] = useState("");
+  const [chaoxingCookiePanelOpen, setChaoxingCookiePanelOpen] = useState(true);
+  const [browserLoginAvailable, setBrowserLoginAvailable] = useState(false);
   const [chaoxingImportProgress, setChaoxingImportProgress] = useState(null);
   const loadChaoxingStatusRef = useRef(onLoadChaoxingStatus);
   const loadChaoxingCoursesRef = useRef(onLoadChaoxingCourses);
@@ -60,6 +99,8 @@ export function WorkspaceImportModal({
   const initInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const backdropPointerDownRef = useRef(false);
+  const externalCookieInputRef = useRef(null);
+  const chaoxingCookieInputRef = useRef(null);
 
   const isSeriesCreation = mode === "series";
   const isSeriesVideo = mode === "series-video";
@@ -136,14 +177,169 @@ export function WorkspaceImportModal({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    api.fetchJson("/api/linked/browser/status")
+      .then((payload) => {
+        if (cancelled) {
+          return;
+        }
+        setBrowserLoginAvailable(payload.available === true);
+      })
+      .catch(() => {
+        if (cancelled) {
+          return;
+        }
+        setBrowserLoginAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  useEffect(() => {
     if (sourceType !== "external" || externalProvider !== "chaoxing") {
       requestChaoxingInitCancel();
     }
   }, [sourceType, externalProvider]);
 
   useEffect(() => {
-    setExternalCookieConfigured(false);
+    setBilibiliQr(null);
+    setBilibiliQrStatus("idle");
+    setBilibiliQrMessage("");
+    setBilibiliCookieStatus("idle");
+    setBilibiliCookieMessage("");
+    setExternalCookieDraft("");
+    setExternalCookieSaving(false);
+    setExternalCookieStatus("idle");
+    setExternalCookieStatusMessage("");
+    setChaoxingCookieDraft("");
+    setChaoxingCookieSaving(false);
+    setChaoxingCookieMessage("");
+    setChaoxingCookiePanelOpen(true);
   }, [externalProvider]);
+
+  useEffect(() => {
+    if (sourceType !== "external" || externalProvider !== "bilibili") {
+      return undefined;
+    }
+    let cancelled = false;
+    setBilibiliCookieStatus("checking");
+    setBilibiliCookieMessage("正在检查服务器 Cookie...");
+    api.fetchJson("/api/linked/bilibili/cookie/status")
+      .then((payload) => {
+        if (cancelled) {
+          return;
+        }
+        const configured = payload.configured === true;
+        setBilibiliCookieStatus(configured ? "configured" : "missing");
+        setBilibiliCookieMessage(
+          typeof payload.message === "string" && payload.message
+            ? payload.message
+            : configured ? "Cookie 已写入服务器" : "Cookie 未写入服务器",
+        );
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+        setBilibiliCookieStatus("error");
+        setBilibiliCookieMessage(
+          `读取服务器 Cookie 状态失败：${error instanceof Error ? error.message : "未知错误"}`,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, sourceType, externalProvider]);
+
+  useEffect(() => {
+    if (sourceType !== "external" || (externalProvider !== "youtube" && externalProvider !== "douyin")) {
+      return undefined;
+    }
+    let cancelled = false;
+    setExternalCookieStatus("checking");
+    setExternalCookieStatusMessage("正在检查服务器 Cookie...");
+    api.fetchJson(`/api/linked/${encodeURIComponent(externalProvider)}/cookie/status`)
+      .then((payload) => {
+        if (cancelled) {
+          return;
+        }
+        const configured = payload.configured === true;
+        setExternalCookieStatus(configured ? "configured" : "missing");
+        setExternalCookieStatusMessage(
+          typeof payload.message === "string" && payload.message
+            ? payload.message
+            : configured ? "Cookie 已写入服务器" : "Cookie 未写入服务器",
+        );
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+        setExternalCookieStatus("error");
+        setExternalCookieStatusMessage(
+          `读取服务器 Cookie 状态失败：${error instanceof Error ? error.message : "未知错误"}`,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, sourceType, externalProvider]);
+
+  useEffect(() => {
+    const qrcodeKey = bilibiliQr?.qrcodeKey;
+    if (!qrcodeKey) {
+      return undefined;
+    }
+    let cancelled = false;
+    let stopped = false;
+    let timer = null;
+    async function pollStatus() {
+      try {
+        const payload = await api.fetchJson(
+          `/api/linked/bilibili/cookie/qr/status?qrcode_key=${encodeURIComponent(qrcodeKey)}`,
+        );
+        if (cancelled) {
+          return;
+        }
+        const nextStatus = typeof payload.status === "string" ? payload.status : "failed";
+        setBilibiliQrStatus(nextStatus);
+        setBilibiliQrMessage(typeof payload.message === "string" ? payload.message : "");
+        if (nextStatus === "succeeded") {
+          stopped = true;
+          const configured = payload.configured === true;
+          setBilibiliCookieStatus(configured ? "configured" : "error");
+          setBilibiliCookieMessage(
+            configured ? "Cookie 已写入服务器" : "扫码成功，但服务器未确认 Cookie 写入",
+          );
+          setBilibiliQr(null);
+          return;
+        }
+        if (nextStatus === "expired" || nextStatus === "failed") {
+          stopped = true;
+          return;
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setBilibiliQrStatus("waiting_scan");
+        setBilibiliQrMessage(
+          `检查扫码状态失败：${error instanceof Error ? error.message : "未知错误"}；Cookie 尚未写入服务器，正在重试。`,
+        );
+      }
+      if (!cancelled && !stopped) {
+        timer = setTimeout(pollStatus, 1500);
+      }
+    }
+    timer = setTimeout(pollStatus, 800);
+    return () => {
+      cancelled = true;
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [api, bilibiliQr?.qrcodeKey]);
 
   useEffect(() => {
     if (sourceType !== "external" || externalProvider !== "chaoxing" || !chaoxingEnabledForMode) {
@@ -162,6 +358,7 @@ export function WorkspaceImportModal({
           return;
         }
         setChaoxingStatus(nextStatus);
+        setChaoxingCookiePanelOpen(!nextStatus.initialized);
         if (nextStatus.initialized && loadCourses) {
           const courses = await loadCourses();
           if (!cancelled) {
@@ -196,12 +393,14 @@ export function WorkspaceImportModal({
     setStatus("loading");
     setErrorMsg("");
     setChaoxingLoading(true);
+    setChaoxingCookieMessage("");
     try {
       const nextStatus = await onInitChaoxing({ signal: controller.signal });
       if (!mountedRef.current) {
         return;
       }
       setChaoxingStatus(nextStatus);
+      setChaoxingCookiePanelOpen(!nextStatus.initialized);
       const courses = nextStatus.initialized ? await onLoadChaoxingCourses() : [];
       if (!mountedRef.current) {
         return;
@@ -229,29 +428,188 @@ export function WorkspaceImportModal({
     }
   }
 
+  async function startBilibiliQrLogin() {
+    setExternalCookieLoading(true);
+    setBilibiliQr(null);
+    setBilibiliQrStatus("loading");
+    setBilibiliQrMessage("正在生成 Bilibili 登录二维码，Cookie 尚未写入服务器...");
+    try {
+      const payload = await api.fetchJson("/api/linked/bilibili/cookie/qr", { method: "POST" });
+      if (!mountedRef.current) {
+        return;
+      }
+      const qrcodeKey = typeof payload.qrcode_key === "string" ? payload.qrcode_key : "";
+      const imageDataUrl = typeof payload.image_data_url === "string" ? payload.image_data_url : "";
+      if (!qrcodeKey || !imageDataUrl) {
+        throw new Error("服务器没有返回可用的登录二维码。");
+      }
+      setBilibiliQr({ qrcodeKey, imageDataUrl });
+      setBilibiliQrStatus("waiting_scan");
+      setBilibiliQrMessage(
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : "尚未扫码，Cookie 未写入服务器。",
+      );
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setBilibiliQrStatus("error");
+      setBilibiliQrMessage(
+        `获取 Bilibili 登录二维码失败：${error instanceof Error ? error.message : "未知错误"}；Cookie 未写入服务器。`,
+      );
+    } finally {
+      if (mountedRef.current) {
+        setExternalCookieLoading(false);
+      }
+    }
+  }
+
   async function handleInitExternalCookie() {
+    if (externalProvider === "bilibili") {
+      await startBilibiliQrLogin();
+      return;
+    }
+    externalCookieInputRef.current?.focus();
+    setExternalCookieStatusMessage(
+      externalProvider === "youtube"
+        ? "请先粘贴 YouTube Cookie，再点击“保存 Cookie 到服务器”。"
+        : "请先粘贴抖音 Cookie，再点击“保存 Cookie 到服务器”。",
+    );
+  }
+
+  async function saveExternalCookie() {
+    const cookie = externalCookieDraft.trim();
+    if (!cookie) {
+      setExternalCookieStatus("missing");
+      setExternalCookieStatusMessage("请先粘贴完整的 Cookie 请求头。");
+      externalCookieInputRef.current?.focus();
+      return;
+    }
+    setExternalCookieSaving(true);
+    setExternalCookieStatus("saving");
+    setExternalCookieStatusMessage("正在写入服务器...");
+    try {
+      const payload = await api.fetchJson(`/api/linked/${encodeURIComponent(externalProvider)}/cookie/import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cookie }),
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      const configured = payload.configured === true;
+      setExternalCookieStatus(configured ? "configured" : "missing");
+      setExternalCookieStatusMessage(
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : configured ? "Cookie 已写入服务器" : "Cookie 未写入服务器",
+      );
+      if (configured) {
+        setExternalCookieDraft("");
+      }
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setExternalCookieStatus("error");
+      setExternalCookieStatusMessage(
+        `Cookie 写入失败：${error instanceof Error ? error.message : "未知错误"}`,
+      );
+    } finally {
+      if (mountedRef.current) {
+        setExternalCookieSaving(false);
+      }
+    }
+  }
+
+  async function handleBrowserExternalCookieLogin() {
     if (!onInitExternalCookie) {
       return;
     }
-    setStatus("loading");
-    setErrorMsg("");
     setExternalCookieLoading(true);
+    setExternalCookieStatus("saving");
+    setExternalCookieStatusMessage("正在打开本机浏览器，请在浏览器中完成登录...");
     try {
       const result = await onInitExternalCookie(externalProvider);
       if (!mountedRef.current) {
         return;
       }
-      setExternalCookieConfigured(result.configured === true);
-      setStatus("idle");
+      const configured = result.configured === true;
+      setExternalCookieStatus(configured ? "configured" : "missing");
+      setExternalCookieStatusMessage(configured ? "Cookie 已写入服务器" : "Cookie 未写入服务器");
+      if (configured) {
+        setExternalCookieDraft("");
+      }
     } catch (error) {
       if (!mountedRef.current) {
         return;
       }
-      setStatus("error");
-      setErrorMsg(error instanceof Error ? error.message : "获取平台 Cookie 失败");
+      setExternalCookieStatus("error");
+      setExternalCookieStatusMessage(
+        `浏览器登录失败：${error instanceof Error ? error.message : "未知错误"}`,
+      );
     } finally {
       if (mountedRef.current) {
         setExternalCookieLoading(false);
+      }
+    }
+  }
+
+  async function saveChaoxingCookie() {
+    const cookie = chaoxingCookieDraft.trim();
+    if (!cookie) {
+      setChaoxingCookieMessage("请先粘贴完整的超星 Cookie 请求头。");
+      return;
+    }
+    setChaoxingCookieSaving(true);
+    setChaoxingCookieMessage("正在验证 Cookie 并读取课程...");
+    let initialized = false;
+    try {
+      const payload = await api.fetchJson("/api/linked/chaoxing/cookie", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cookie }),
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      initialized = payload.initialized === true;
+      setChaoxingStatus({ initialized });
+      setChaoxingCookieMessage(
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : initialized ? "超星登录成功，Cookie 已写入服务器" : "超星 Cookie 未生效",
+      );
+      if (initialized) {
+        setChaoxingCookieDraft("");
+        setChaoxingCookiePanelOpen(false);
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setChaoxingCookieMessage(
+          `超星登录失败：${error instanceof Error ? error.message : "未知错误"}`,
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setChaoxingCookieSaving(false);
+      }
+    }
+    if (!initialized || !mountedRef.current) {
+      return;
+    }
+    try {
+      const courses = onLoadChaoxingCourses ? await onLoadChaoxingCourses() : [];
+      if (mountedRef.current) {
+        setChaoxingCourses(courses);
+        setSelectedChaoxingCourseKey(courses[0]?.courseKey || "");
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setChaoxingCookieMessage(
+          `登录成功，但读取课程失败：${error instanceof Error ? error.message : "未知错误"}`,
+        );
       }
     }
   }
@@ -402,6 +760,9 @@ export function WorkspaceImportModal({
           exit={{ opacity: 0, scale: 0.95, y: 16 }}
           transition={{ type: "spring", stiffness: 380, damping: 28 }}
           className="workspace-panel w-full max-w-xl overflow-hidden rounded-[2rem] border shadow-2xl"
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
         >
           <div className="flex items-center justify-between border-b border-line/80 p-6">
             <div className="flex items-center gap-3">
@@ -416,7 +777,8 @@ export function WorkspaceImportModal({
             <button
               type="button"
               onClick={handleClose}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-subtle"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-subtle"
+              aria-label="关闭导入"
             >
               <X size={18} />
             </button>
@@ -528,19 +890,120 @@ export function WorkspaceImportModal({
                       <button
                         type="button"
                         onClick={handleInitExternalCookie}
-                        disabled={externalCookieLoading || status === "loading"}
+                        disabled={externalCookieLoading || externalCookieSaving || status === "loading"}
                         className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-2 text-xs font-bold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {externalCookieLoading ? <Loader2 size={14} className="animate-spin" /> : null}
-                        {externalCookieLoading ? "等待登录..." : "获取 Cookie"}
+                        {externalCookieLoading
+                          ? externalProvider === "bilibili"
+                            ? "正在生成二维码..."
+                            : "等待本机浏览器登录..."
+                          : externalProvider === "bilibili" && bilibiliQr
+                            ? "刷新二维码"
+                            : externalProvider === "bilibili"
+                              ? "获取 Cookie"
+                              : "粘贴 Cookie"}
                       </button>
-                      {externalCookieConfigured ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-success">
-                          <CheckCircle2 size={14} />
-                          Cookie 已写入
-                        </span>
-                      ) : null}
+                      {externalProvider === "bilibili" ? (
+                        <CookieStatusBadge
+                          status={bilibiliCookieStatus}
+                          message={bilibiliCookieMessage || "正在检查服务器 Cookie..."}
+                        />
+                      ) : (
+                        <CookieStatusBadge
+                          status={externalCookieStatus}
+                          message={externalCookieStatusMessage || "正在检查服务器 Cookie..."}
+                        />
+                      )}
                     </div>
+                    {externalProvider !== "bilibili" ? (
+                      <div className="mt-3 rounded-2xl border border-line bg-muted p-4">
+                        <p className="text-sm font-bold text-strong">服务器 Cookie 登录</p>
+                        <p className="mt-1 text-[11px] leading-5 text-subtle">
+                          {externalProvider === "youtube"
+                            ? "先在已登录 YouTube 的浏览器中打开开发者工具，在 Network 里选中任意 youtube.com 请求，复制 Request Headers 中的 Cookie 整行。"
+                            : "先在已登录抖音的浏览器中打开开发者工具，在 Network 里选中任意 douyin.com 请求，复制 Request Headers 中的 Cookie 整行。"}
+                          服务器模式下请使用 Cookie 粘贴登录，不会启动服务器浏览器。
+                        </p>
+                        <textarea
+                          ref={externalCookieInputRef}
+                          value={externalCookieDraft}
+                          onChange={(event) => setExternalCookieDraft(event.target.value)}
+                          rows={4}
+                          spellCheck={false}
+                          placeholder={`粘贴 ${externalProvider === "youtube" ? "YouTube" : "抖音"} Cookie 请求头，例如：SID=...; LOGIN_INFO=...`}
+                          className="mt-3 w-full resize-y rounded-xl border border-line bg-surface px-3 py-2 font-mono text-xs leading-5 text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50 focus:ring-2 focus:ring-accent/10"
+                        />
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={saveExternalCookie}
+                            disabled={externalCookieSaving || externalCookieLoading}
+                            className="inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-accent px-4 py-2 text-xs font-bold text-on-accent transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {externalCookieSaving ? <Loader2 size={14} className="animate-spin" /> : null}
+                            {externalCookieSaving ? "正在写入..." : "保存 Cookie 到服务器"}
+                          </button>
+                          {onInitExternalCookie && browserLoginAvailable ? (
+                            <button
+                              type="button"
+                              onClick={handleBrowserExternalCookieLogin}
+                              disabled={externalCookieLoading || externalCookieSaving}
+                              className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-line px-4 py-2 text-xs font-bold text-subtle transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {externalCookieLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                              本机浏览器登录
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                    {externalProvider === "bilibili" && (bilibiliQr || bilibiliQrMessage) ? (
+                      <div className="mt-3 flex flex-col gap-4 rounded-2xl border border-line bg-muted p-4 sm:flex-row sm:items-start">
+                        {bilibiliQr ? (
+                          <img
+                            src={bilibiliQr.imageDataUrl}
+                            alt="Bilibili 登录二维码"
+                            className={`h-44 w-44 shrink-0 rounded-xl border border-line bg-white p-2 transition-opacity ${bilibiliQrStatus === "expired" ? "opacity-40" : ""}`}
+                          />
+                        ) : (
+                          <div className="flex h-44 w-44 shrink-0 items-center justify-center rounded-xl border border-dashed border-line bg-surface text-faint">
+                            <QrCode size={42} />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="flex items-center gap-2 text-sm font-bold text-strong">
+                            <QrCode size={16} />
+                            Bilibili 扫码登录
+                          </p>
+                          <p className={`mt-2 text-xs font-semibold ${
+                            bilibiliQrStatus === "error" || bilibiliQrStatus === "expired"
+                              ? "text-danger"
+                              : bilibiliQrStatus === "waiting_confirm" || bilibiliQrStatus === "succeeded"
+                                ? "text-success"
+                                : bilibiliQrStatus === "waiting_scan"
+                                  ? "text-warning"
+                                  : "text-subtle"
+                          }`}>
+                            {bilibiliQrMessage || "正在准备登录二维码..."}
+                          </p>
+                          <p className="mt-2 text-[11px] leading-5 text-faint">
+                            必须使用哔哩哔哩 App 内的“扫一扫”，不要用微信、系统相机或普通浏览器扫码。若手机开着 VPN/代理，请先关闭后再扫，否则可能出现 ERR_PROXY_CONNECTION_FAILED。登录成功后 Cookie 会保存到服务器。
+                          </p>
+                          {bilibiliQrStatus === "expired" || bilibiliQrStatus === "error" ? (
+                            <button
+                              type="button"
+                              onClick={handleInitExternalCookie}
+                              disabled={externalCookieLoading}
+                              className="mt-3 inline-flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/10 px-3 py-2 text-xs font-bold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {externalCookieLoading ? <Loader2 size={13} className="animate-spin" /> : null}
+                              重新生成二维码
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
                   </>
                 ) : (
                   <div className="rounded-2xl border border-line bg-muted p-4">
@@ -548,91 +1011,154 @@ export function WorkspaceImportModal({
                       <p className="text-sm font-semibold text-body">
                         超星按课程导入为系列，请从“添加系列”入口使用。
                       </p>
-                    ) : status === "error" && errorMsg ? (
-                      <div className="flex items-center gap-2 text-sm font-semibold text-danger">
-                        <AlertCircle size={16} />
-                        {errorMsg}
-                      </div>
-                    ) : chaoxingLoading ? (
-                      <div className="flex items-center gap-2 text-sm font-semibold text-subtle">
-                        <Loader2 size={16} className="animate-spin" />
-                        等待登录...
-                      </div>
-                    ) : !chaoxingStatus?.initialized ? (
-                      <div className="flex flex-col gap-3">
-                        <div>
-                          <p className="text-sm font-bold text-strong">需要初始化超星登录</p>
-                          <p className="mt-1 text-xs text-subtle">
-                            点击后会打开浏览器，请在浏览器中完成学习通登录。
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleInitChaoxing}
-                          disabled={status === "loading"}
-                          className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl bg-accent px-4 py-2 text-xs font-bold text-on-accent hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {status === "loading" ? <Loader2 size={14} className="animate-spin" /> : null}
-                          开始登陆
-                        </button>
-                      </div>
                     ) : (
-                      <div>
-                        <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <p className="text-xs font-bold tracking-wide text-subtle">选择要导入的课程</p>
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm font-bold text-strong">超星学习通</p>
+                          <CookieStatusBadge
+                            status={chaoxingCookieSaving || chaoxingLoading
+                              ? "checking"
+                              : chaoxingStatus?.initialized ? "configured" : "missing"}
+                            message={chaoxingCookieSaving
+                              ? "正在验证 Cookie..."
+                              : chaoxingLoading
+                                ? "正在检查超星登录..."
+                                : chaoxingStatus?.initialized ? "超星已登录" : "超星未登录"}
+                          />
+                        </div>
+                        {chaoxingCookieMessage ? (
+                          <p className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                            chaoxingCookieMessage.includes("失败")
+                              ? "border-danger-border bg-danger-subtle text-danger"
+                              : chaoxingCookieMessage.includes("成功")
+                                ? "border-success-border bg-success-subtle text-success"
+                                : "border-line bg-soft text-subtle"
+                          }`}>
+                            {chaoxingCookieMessage}
+                          </p>
+                        ) : null}
+                        {status === "error" && errorMsg ? (
+                          <p className="rounded-xl border border-danger-border bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
+                            {errorMsg}
+                          </p>
+                        ) : null}
+                        {chaoxingCookiePanelOpen ? (
+                          <div className="rounded-xl border border-line bg-surface p-3">
+                            <p className="text-xs font-bold text-strong">使用浏览器 Cookie 登录</p>
+                            <p className="mt-1 text-[11px] leading-5 text-subtle">
+                              在已登录学习通的浏览器中打开开发者工具，复制 i.chaoxing.com 请求的 Cookie 整行。Cookie 至少要包含 UID，以及 vc3 或 p_auth_token。服务器会先验证 Cookie 并读取课程，再保存登录态。
+                            </p>
+                            <textarea
+                              ref={chaoxingCookieInputRef}
+                              value={chaoxingCookieDraft}
+                              onChange={(event) => setChaoxingCookieDraft(event.target.value)}
+                              rows={4}
+                              spellCheck={false}
+                              placeholder="粘贴超星 Cookie 请求头，例如：UID=...; vc3=...; _uid=..."
+                              className="mt-3 w-full resize-y rounded-xl border border-line bg-muted px-3 py-2 font-mono text-xs leading-5 text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50 focus:ring-2 focus:ring-accent/10"
+                            />
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={saveChaoxingCookie}
+                                disabled={chaoxingCookieSaving || status === "loading"}
+                                className="inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-accent px-4 py-2 text-xs font-bold text-on-accent transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {chaoxingCookieSaving ? <Loader2 size={14} className="animate-spin" /> : null}
+                                {chaoxingCookieSaving ? "正在验证..." : "使用 Cookie 登录"}
+                              </button>
+                              {onInitChaoxing && browserLoginAvailable ? (
+                                <button
+                                  type="button"
+                                  onClick={handleInitChaoxing}
+                                  disabled={status === "loading" || chaoxingCookieSaving}
+                                  className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-line px-4 py-2 text-xs font-bold text-subtle transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {status === "loading" ? <Loader2 size={14} className="animate-spin" /> : null}
+                                  本机浏览器登录
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        ) : null}
+                        {!chaoxingStatus?.initialized && !chaoxingCookiePanelOpen ? (
                           <button
                             type="button"
-                            onClick={handleInitChaoxing}
-                            disabled={status === "loading"}
-                            className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl bg-danger-muted px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-danger-muted/90 disabled:cursor-not-allowed disabled:opacity-50"
+                            onClick={() => setChaoxingCookiePanelOpen(true)}
+                            className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-2 text-xs font-bold text-accent transition-colors hover:bg-accent/15"
                           >
-                            {status === "loading" ? <Loader2 size={14} className="animate-spin" /> : null}
-                            重新登录初始化
+                            使用 Cookie 登录
                           </button>
-                        </div>
-                        <div className="relative mb-3">
-                          <Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" />
-                          <input
-                            type="text"
-                            value={chaoxingCourseSearch}
-                            onChange={(event) => setChaoxingCourseSearch(event.target.value)}
-                            placeholder="搜索课程或教师"
-                            className="w-full rounded-2xl border border-line bg-surface px-10 py-2.5 pr-10 text-sm font-medium text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50 focus:ring-2 focus:ring-accent/10"
-                          />
-                          {chaoxingCourseSearch ? (
-                            <button
-                              type="button"
-                              onClick={() => setChaoxingCourseSearch("")}
-                              className="absolute right-3 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-body"
-                              aria-label="清空课程搜索"
-                              title="清空课程搜索"
-                            >
-                              <X size={14} />
-                            </button>
-                          ) : null}
-                        </div>
-                        <div className="max-h-56 space-y-2 overflow-auto pr-1">
-                          {filteredChaoxingCourses.length ? filteredChaoxingCourses.map((course) => (
-                            <button
-                              key={course.courseKey}
-                              type="button"
-                              onClick={() => setSelectedChaoxingCourseKey(course.courseKey)}
-                              className={`w-full cursor-pointer rounded-2xl border px-4 py-3 text-left transition-colors ${selectedChaoxingCourseKey === course.courseKey
-                                  ? "border-accent bg-accent/10"
-                                  : "border-line bg-surface"
-                                }`}
-                            >
-                              <p className="text-sm font-bold text-strong">{course.title}</p>
-                              <p className="mt-1 text-xs text-subtle">
-                                {[course.teacher, course.openTime].filter(Boolean).join(" · ") || "超星课程"}
-                              </p>
-                            </button>
-                          )) : (
-                            <p className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-sm font-semibold text-subtle">
-                              {chaoxingCourses.length ? "没有匹配的课程。" : "没有读取到可导入课程。"}
-                            </p>
-                          )}
-                        </div>
+                        ) : null}
+                        {chaoxingStatus?.initialized && !chaoxingCookiePanelOpen ? (
+                          <div>
+                            <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                              <p className="text-xs font-bold tracking-wide text-subtle">选择要导入的课程</p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setChaoxingCookiePanelOpen(true);
+                                  setChaoxingCookieMessage("");
+                                }}
+                                className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl border border-line px-4 py-2 text-xs font-bold text-subtle transition-colors hover:bg-soft"
+                              >
+                                重新登录
+                              </button>
+                            </div>
+                            <div className="relative mb-3">
+                              <Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" />
+                              <input
+                                type="text"
+                                value={chaoxingCourseSearch}
+                                onChange={(event) => setChaoxingCourseSearch(event.target.value)}
+                                placeholder="搜索课程或教师"
+                                className="w-full rounded-2xl border border-line bg-surface px-10 py-2.5 pr-10 text-sm font-medium text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50 focus:ring-2 focus:ring-accent/10"
+                              />
+                              {chaoxingCourseSearch ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setChaoxingCourseSearch("")}
+                                  className="absolute right-3 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-body"
+                                  aria-label="清空课程搜索"
+                                  title="清空课程搜索"
+                                >
+                                  <X size={14} />
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="max-h-56 space-y-2 overflow-auto pr-1">
+                              {filteredChaoxingCourses.length ? filteredChaoxingCourses.map((course) => (
+                                <button
+                                  key={course.courseKey}
+                                  type="button"
+                                  onClick={() => setSelectedChaoxingCourseKey(course.courseKey)}
+                                  className={`w-full cursor-pointer rounded-2xl border px-4 py-3 text-left transition-colors ${selectedChaoxingCourseKey === course.courseKey
+                                      ? "border-accent bg-accent/10"
+                                      : "border-line bg-surface"
+                                    }`}
+                                >
+                                  <p className="text-sm font-bold text-strong">{course.title}</p>
+                                  <p className="mt-1 text-xs text-subtle">
+                                    {[course.teacher, course.openTime].filter(Boolean).join(" · ") || "超星课程"}
+                                  </p>
+                                </button>
+                              )) : (
+                                <p className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-sm font-semibold text-subtle">
+                                  {chaoxingCourses.length ? "没有匹配的课程。" : "没有读取到可导入课程。"}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                        {chaoxingStatus?.initialized && chaoxingCookiePanelOpen ? (
+                          <button
+                            type="button"
+                            onClick={() => setChaoxingCookiePanelOpen(false)}
+                            className="text-xs font-bold text-accent hover:underline"
+                          >
+                            返回课程列表
+                          </button>
+                        ) : null}
                       </div>
                     )}
                   </div>

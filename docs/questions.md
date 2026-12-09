@@ -52,6 +52,10 @@ runtime\python.exe -c "import onnxruntime as ort; print(ort.__version__); print(
 
 说明 FastEmbed / ONNX Runtime 没有启用 CUDA。手动分配独显只解决 Windows 显卡调度问题；如果仍然没有 `CUDAExecutionProvider`，还需要继续检查 `onnxruntime-gpu` 是否被 CPU 版覆盖、CUDA / cuDNN DLL 是否完整、NVIDIA 驱动是否匹配，以及启动脚本是否把 `runtime` 下的 DLL 目录加入了 `PATH`。
 
+### 可以不让 FastEmbed 常驻 2C4G 服务器吗？
+
+可以。设置页的“Embedding 提供方”可选择“云端 OpenAI-compatible”，并填写完整的 `/v1/embeddings` 地址、模型名、向量维度和 `EMBEDDING_API_KEY`。云端模式不会导入或初始化 FastEmbed；本地模式保留，且只在需要检索/重建索引时懒加载。切换 provider、模型、地址或维度会生成新的 embedding profile 并自动排队重建索引，避免新旧向量空间混检。
+
 ## 4. 未找到 whisper.cpp 可执行文件：`whisper-cli`
 
 该错误表示当前选择了“本地 whisper.cpp”转写引擎，但系统无法找到 `whisper-cli`。`whisper-cli` 是 whisper.cpp 提供的外部可执行文件，项目不会自动下载。

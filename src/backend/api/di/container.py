@@ -19,7 +19,7 @@ def build_default_container() -> ApiContainer:
     生产启动必须先完成受管 MySQL 启动和旧工作区迁移，再显式注入 SQL
     Workspace。这样不会在一个遗漏的入口里重新启用旧 JSON 读写链路。
     """
-    raise RuntimeError("VSummary requires an explicit SQL workspace container; start through backend.api.http.server.")
+    raise RuntimeError("Fluex requires an explicit SQL workspace container; start through backend.api.http.server.")
 
 
 def get_container(request: Request) -> ApiContainer:

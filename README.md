@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="./assets/logo.svg" width="128" alt="vsummary logo" />
+<img src="./assets/logo.svg" width="128" alt="Fluex logo" />
 
-# vsummary
+# Fluex
 
 视频AI总结，对话的本地知识库工具
 
@@ -18,16 +18,16 @@
 ![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
 ![License](https://img.shields.io/github/license/alpha03123/vsummary?label=License)
 
-### [VSummary在线版](https://vsummary.net/g/readme)
+### [Fluex 在线版](https://vsummary.net/g/readme)
 
 **不想自己部署？** 打开 [vsummary.net](https://vsummary.net/g/readme) 就能用，无需手动安装环境，还有每天免费额度可以领取<br />
 (还是早期开发版，有BUG欢迎反馈~)
 
 觉得好用的话，请点一下右上角的 ⭐ **Star**。项目一直是一个人在维护，你的star是我最大的动力~
 
-<a href="https://vsummary.net/g/readme"><img src="https://img.shields.io/badge/%E7%AB%8B%E5%8D%B3%E4%BD%93%E9%AA%8C-VSUMMARY%20CLOUD-2563EB?style=for-the-badge" alt="立即体验 VSummary Cloud" /></a>
+<a href="https://vsummary.net/g/readme"><img src="https://img.shields.io/badge/%E7%AB%8B%E5%8D%B3%E4%BD%93%E9%AA%8C-FLUEX%20CLOUD-2563EB?style=for-the-badge" alt="立即体验 Fluex Cloud" /></a>
 
-<a href="https://vsummary.net/g/readme"><img src="./assets/showcase-home.png" width="860" alt="VSummary Cloud 首页" /></a>
+<a href="https://vsummary.net/g/readme"><img src="./assets/showcase-home.png" width="860" alt="Fluex Cloud 首页" /></a>
 
 </div>
 
@@ -115,9 +115,9 @@ source = "ytdlp"   # 默认 "f2"
 
 ## 浏览器插件
 
-VSummary 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接在浏览器侧边栏中查看 AI 概况、章节、思维导图、知识卡片和笔记，并围绕当前视频提问。
+Fluex 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接在浏览器侧边栏中查看 AI 概况、章节、思维导图、知识卡片和笔记，并围绕当前视频提问。
 
-Windows 整合包解压后，插件位于 `extensions/bilibili-sidepanel`。启动 VSummary 后，在 Chrome 的扩展程序页面选择“加载已解压的扩展程序”，然后选择这个文件夹即可。
+Windows 整合包解压后，插件位于 `extensions/bilibili-sidepanel`。启动 Fluex 后，在 Chrome 的扩展程序页面选择“加载已解压的扩展程序”，然后选择这个文件夹即可。
 
 - [浏览器插件安装与使用教程](docs/browser-extension.md)
 
@@ -136,17 +136,17 @@ Windows 整合包解压后，插件位于 `extensions/bilibili-sidepanel`。启�
 
 ## Star 趋势
 
-如果 vsummary 帮你省下了看视频的时间，欢迎点个 Star。
+如果 Fluex 帮你省下了看视频的时间，欢迎点个 Star。
 
 <a href="https://star-history.com/#alpha03123/vsummary&Date">
-  <img src="https://api.star-history.com/svg?repos=alpha03123/vsummary&type=Date" width="600" alt="vsummary Star 趋势" />
+  <img src="https://api.star-history.com/svg?repos=alpha03123/vsummary&type=Date" width="600" alt="Fluex Star 趋势" />
 </a>
 
 ## 沟通和联系
 
-- QQ群:点击链接加入群聊【vsummary交流沟通群】：https://qm.qq.com/q/nxKBApDVF
+- QQ群:点击链接加入群聊【Fluex 交流沟通群】：https://qm.qq.com/q/nxKBApDVF
 
-<img src="./assets/qq-group-qrcode.jpg" width="240" alt="vsummary 交流群二维码" />
+<img src="./assets/qq-group-qrcode.jpg" width="240" alt="Fluex 交流群二维码" />
 
 ## 特别致谢
 

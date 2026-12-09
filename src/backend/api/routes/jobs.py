@@ -8,8 +8,10 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from backend.api.di.container import ApiContainerDep
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep, get_workspace_context
 from backend.video_summary.infrastructure.rag.rag_models import rag_index_embedding_required_message
+from backend.video_summary.infrastructure.config.settings import load_settings
 from backend.core.context import WorkspaceContext
 from backend.core.jobs import job_snapshot_payload
 
@@ -32,10 +34,11 @@ def workspace_index_status(job_repository: JobRepositoryDep, services: Workspace
 
 
 @router.post("/api/workspace/index/refresh", status_code=202)
-def refresh_workspace_index(job_repository: JobRepositoryDep, services: WorkspaceServicesDep,
+def refresh_workspace_index(job_repository: JobRepositoryDep, services: WorkspaceServicesDep, container: ApiContainerDep,
     context: WorkspaceContext = Depends(get_workspace_context)):
     # A rebuild without the local embedding model can only fail; point the user at the download instead.
-    if services.embedding_provider == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
+    provider = load_settings(container.config_path, container.root_dir).agent_retrieval.embedding_provider
+    if provider == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
         raise HTTPException(status_code=409, detail=rag_index_embedding_required_message())
     job_repository.request_index_refresh(context.workspace_id)
     return {"status": "queued"}

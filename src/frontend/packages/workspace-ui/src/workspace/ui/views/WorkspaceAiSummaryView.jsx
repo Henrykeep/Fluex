@@ -106,7 +106,7 @@ export function WorkspaceAiSummaryView({
         </div>
       </div>
       {editing ? (
-        <article className="rounded-3xl border border-line/80 bg-surface p-6 shadow-sm">
+        <article className="mx-auto w-full max-w-3xl rounded-3xl border border-line/80 bg-surface p-6 shadow-sm">
           <div className="flex flex-col gap-4">
             <input value={title} onChange={(event) => setTitle(event.target.value)} className="w-full rounded-xl border border-line bg-muted px-4 py-3 text-lg font-bold text-strong outline-none focus:border-accent" />
             <textarea value={content} onChange={(event) => setContent(event.target.value)} className="min-h-[360px] w-full resize-y rounded-xl border border-line bg-muted px-4 py-3 text-sm leading-relaxed text-strong outline-none focus:border-accent" />

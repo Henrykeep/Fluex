@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
-import { WorkspaceToolbar } from "./WorkspaceToolbar";
+import { WorkspaceShellHeader as WorkspaceToolbar } from "./WorkspaceShellHeader";
 import { WorkspaceScopeBar } from "./WorkspaceScopeBar";
 import { WorkspaceFinishedToast } from "./WorkspaceFinishedToast";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
@@ -15,7 +15,7 @@ import { WorkspaceConfirmDialog } from "./shared/WorkspaceConfirmDialog";
 import { WorkspaceRenameDialog } from "./shared/WorkspaceRenameDialog";
 import { motion, AnimatePresence } from "framer-motion";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
-import { matchesNarrowViewport, useNarrowViewport } from "../../shared/lib/useNarrowViewport";
+import { matchesCompactViewport, useCompactViewport, useNarrowViewport, useSinglePaneViewport } from "../../shared/lib/useNarrowViewport";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceBackButton } from "./shared/WorkspaceBackButton";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
@@ -24,6 +24,7 @@ import { clampChatDrawerWidth, clampSidebarWidth, createPanelId, getPanelType, g
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
 import { selectRequiredLocalAsrModel } from "../model/workspaceAsrModels";
+import { useWorkspaceAppearance } from "../model/workspaceAppearance";
 
 const WorkspaceLibraryHomePane = lazy(() =>
   import("./WorkspaceLibraryHomePane").then((module) => ({
@@ -70,13 +71,27 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     citationFocus,
     selectedContextType,
   } = shell;
+  const workspaceAppearance = useWorkspaceAppearance(host.storage, ui.theme);
   const isNarrow = useNarrowViewport();
-  // Phones show one pane at a time: the main area first, the sidebar on demand, and picking a
-  // video hands the screen back to the main area.
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !matchesNarrowViewport());
+  const isCompact = useCompactViewport();
+  const isSinglePane = useSinglePaneViewport();
+  const isOverlaySidebar = isNarrow || isCompact;
+  // Phones and portrait tablets show the main area first and slide the sidebar over on demand;
+  // picking a video hands the screen back to the content instead of leaving a drawer in the way.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !matchesCompactViewport());
   useEffect(() => {
-    if (isNarrow && selectedVideo) setIsSidebarOpen(false);
-  }, [isNarrow, selectedVideo?.id]);
+    if (isOverlaySidebar && selectedVideo) setIsSidebarOpen(false);
+  }, [isOverlaySidebar, selectedVideo?.id]);
+  useEffect(() => {
+    if (!isOverlaySidebar || !isSidebarOpen) return undefined;
+    function handleKey(event) {
+      if (event.key === "Escape") {
+        setIsSidebarOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isOverlaySidebar, isSidebarOpen]);
   const studioScope = selectedContextType === "series" ? "series" : "video";
   const [layoutsByScope, setLayoutsByScope] = useState(() => ({
     video: loadWorkspaceLayout("video", state.preferenceStorage),
@@ -518,8 +533,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     if (toolId === "studio") {
       return null;
     }
-    // Desktop: a crumb in front of the panel title (全部工具 › AI 概括). Narrow: a chip right of the tabs.
-    return <WorkspaceBackButton onClick={() => setPanelTool(panelId, "studio")} variant={isNarrow ? "panel" : "crumb"} />;
+    // Desktop: a crumb in front of the panel title (全部工具 › AI 概括). Single-pane: a chip right of the tabs.
+    return <WorkspaceBackButton onClick={() => setPanelTool(panelId, "studio")} variant={isSinglePane ? "panel" : "crumb"} />;
   }
 
   if (state.loading && !summary) {
@@ -541,28 +556,43 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }
 
   return (
-    <div ref={containerRef} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-4 md:gap-4 text-strong transition-colors">
+    <div ref={containerRef} className="workspace-app-shell relative flex h-dvh w-full overflow-hidden gap-0 md:p-3 lg:p-5 text-strong transition-colors">
       {/* Left Sidebar: the open series' videos. The home page is a full-width grid of series instead. */}
       {activeSeries ? (<>
+      <AnimatePresence>
+        {isOverlaySidebar && !isNarrow && isSidebarOpen ? (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setIsSidebarOpen(false)}
+            aria-hidden="true"
+            className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[2px]"
+          />
+        ) : null}
+      </AnimatePresence>
       <aside
         style={
-          isSidebarOpen && !isNarrow
+          isSidebarOpen && !isOverlaySidebar
             ? { width: `${layout.sidebarWidth}px` }
             : undefined
         }
-        className={`workspace-panel shrink-0 flex flex-col border-0 md:rounded-4xl md:border overflow-hidden ${
+        className={`workspace-panel workspace-library-sidebar shrink-0 flex flex-col overflow-hidden ${
           isNarrow
-            ? `absolute inset-0 z-40 w-full transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
-            : `relative z-10 transition-all duration-300 ease-in-out ${isSidebarOpen ? "opacity-100 mr-1" : "w-0 opacity-0 border-0 md:border-0 m-0"}`
+            ? `fixed inset-0 z-40 w-full border-0 transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
+            : isOverlaySidebar
+              ? `fixed inset-y-0 left-0 z-40 w-[min(360px,calc(100vw-3rem))] rounded-r-3xl border-r shadow-2xl transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
+              : `relative z-10 rounded-4xl transition-all duration-300 ease-in-out ${isSidebarOpen ? "border opacity-100" : "w-0 border-0 opacity-0 pointer-events-none"}`
         }`}
-        inert={isNarrow && !isSidebarOpen ? true : undefined}
+        inert={!isSidebarOpen ? true : undefined}
       >
-        {isNarrow ? (
+        {isOverlaySidebar ? (
           <button
             type="button"
             onClick={() => setIsSidebarOpen(false)}
             aria-label="收起列表"
-            className="absolute right-3 top-3 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full text-faint hover:bg-soft"
+            className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full text-faint hover:bg-soft hover:text-strong"
           >
             <X size={18} />
           </button>
@@ -582,7 +612,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               onEnterLibraryHome={actions.enterLibraryHome}
               onSelectSeriesContext={() => {
                 actions.selectSeriesContext();
-                if (isNarrow) setIsSidebarOpen(false);
+                if (isOverlaySidebar) setIsSidebarOpen(false);
               }}
               onSelectVideo={actions.selectVideo}
               onGenerateVideo={actions.generateVideo}
@@ -660,13 +690,13 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         </div>
         {sidebarFooter && <div className="shrink-0 border-t border-line/70 px-4 py-3">{sidebarFooter}</div>}
       </aside>
-      {!isNarrow && isSidebarOpen ? (
+      {!isOverlaySidebar && isSidebarOpen ? (
         <div
           role="separator"
           aria-orientation="vertical"
           aria-label="调整来源列表宽度"
           onPointerDown={beginResize}
-          className="group relative z-30 -mx-1 hidden w-5 shrink-0 cursor-col-resize touch-none md:block"
+          className="group relative z-30 hidden w-4 shrink-0 cursor-col-resize touch-none lg:block"
         >
           <div className="absolute inset-y-0 left-1/2 w-1 -translate-x-1/2 rounded-full bg-softer/80 transition-colors group-hover:bg-accent dark:group-hover:bg-accent" />
         </div>
@@ -674,7 +704,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       </>) : null}
 
       {/* Main Studio Area */}
-      <main className="workspace-panel flex-1 min-w-0 flex flex-col relative border-0 md:rounded-4xl md:border overflow-hidden z-10">
+      <main className="workspace-panel workspace-main-surface flex-1 min-w-0 flex flex-col relative border-0 md:rounded-4xl md:border overflow-hidden z-10">
         <WorkspaceToolbar
           brand={brand}
           toolbarExtras={toolbarExtras}
@@ -690,6 +720,9 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           onToggleSidebar={activeSeries ? () => setIsSidebarOpen(!isSidebarOpen) : null}
           onToggleChatDrawer={chatScopeActive ? chat.toggleDrawer : null}
           chatDrawerOpen={chatScopeActive && chat.drawerOpen}
+          appearance={workspaceAppearance.appearance}
+          appearances={workspaceAppearance.appearances}
+          onAppearanceChange={workspaceAppearance.selectAppearance}
         />
 
         {visibleError && (
@@ -711,7 +744,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           </div>
         )}
 
-        {activeSeries && !isPlaygroundHome && (isNarrow || !isSidebarOpen) ? (
+        {activeSeries && !isPlaygroundHome && (isOverlaySidebar || !isSidebarOpen) ? (
           <WorkspaceScopeBar
             series={activeSeries}
             video={selectedContextType === "video" ? selectedVideo : null}
@@ -732,7 +765,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                   library={library}
                   onSelectSeries={(seriesId) => {
                     actions.selectSeries(seriesId);
-                    if (isNarrow) setIsSidebarOpen(false);
+                    if (isOverlaySidebar) setIsSidebarOpen(false);
                   }}
                   onAddSeries={() => setImportModalState({ mode: "series" })}
                   onRefreshLibrary={actions.refreshLibrary}
@@ -759,7 +792,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             <div className="flex h-full items-center justify-center p-8"><WorkspaceStateBlock title="选择一个视频开始分析" dashed /></div>
           ) : (
             <WorkspaceStudioPanels
-              narrow={isNarrow}
+              narrow={isSinglePane}
               layout={layout.studioLayout}
               panelTools={layout.panelTools}
               focusedPanel={focusedPanel}
@@ -781,7 +814,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               currentVideoId={selectedContextType === "video" ? selectedVideo?.id : null}
               onOpenVideo={(seriesId, videoId) => {
                 actions.selectVideo(seriesId, videoId);
-                if (isNarrow) setIsSidebarOpen(false);
+                if (isOverlaySidebar) setIsSidebarOpen(false);
               }}
             />
           ) : null}
@@ -802,61 +835,72 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             )}
           </AnimatePresence>
         </div>
-
-        {/* Settings Overlay */}
-        <AnimatePresence>
-          {state.settingsPanelOpen && SettingsPanel && (
-            <motion.div
-              ref={settingsModalRef}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  actions.closeSettingsPanel();
-                }
-              }}
-              className="absolute inset-0 z-50 bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
-            >
-              <Suspense fallback={<WorkspaceModalLoadingState />}>
-                <SettingsPanel page={page} />
-              </Suspense>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Usage Overlay */}
-        <AnimatePresence>
-          {state.usagePageOpen && UsagePanel && (
-            <motion.div
-              ref={usageModalRef}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  actions.closeUsagePage();
-                }
-              }}
-              className="absolute inset-0 z-50 bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
-            >
-              <Suspense fallback={<WorkspaceModalLoadingState />}>
-                <UsagePanel page={page} />
-              </Suspense>
-            </motion.div>
-          )}
-        </AnimatePresence>
       </main>
+
+      {/* Settings Overlay — covers the entire shell so the sidebar never crushes or peeks behind it */}
+      <AnimatePresence>
+        {state.settingsPanelOpen && SettingsPanel && (
+          <motion.div
+            ref={settingsModalRef}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                actions.closeSettingsPanel();
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                actions.closeSettingsPanel();
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-0 backdrop-blur-md md:p-4 lg:p-8"
+          >
+            <Suspense fallback={<WorkspaceModalLoadingState />}>
+              <SettingsPanel page={page} />
+            </Suspense>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Usage Overlay */}
+      <AnimatePresence>
+        {state.usagePageOpen && UsagePanel && (
+          <motion.div
+            ref={usageModalRef}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                actions.closeUsagePage();
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                actions.closeUsagePage();
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-0 backdrop-blur-md md:p-4 lg:p-8"
+          >
+            <Suspense fallback={<WorkspaceModalLoadingState />}>
+              <UsagePanel page={page} />
+            </Suspense>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {chatScopeActive ? <ChatDrawer
         isOpen={chat.drawerOpen}
         onClose={chat.closeDrawer}
         width={layout.chatDrawerWidth}
         onWidthChange={updateChatDrawerWidth}
+        fullWidth={isNarrow}
         {...chatPanelProps}
       /> : null}
 
@@ -991,7 +1035,7 @@ function WorkspaceKnowledgeMemoryStatusBar({ snapshot, hasGeneratedContent }) {
 
 function WorkspaceSidePaneLoadingState({ title }) {
   return (
-    <section className="flex-1 min-w-[320px] h-full overflow-y-auto relative z-10 border-l border-line/80 transition-all">
+    <section className="flex-1 min-w-0 h-full overflow-y-auto relative z-10 border-l border-line/80 transition-all">
       <div className="flex h-full items-center justify-center p-8">
         <WorkspaceStateBlock title={title} loading />
       </div>

@@ -294,14 +294,14 @@ export function WorkspaceChatPanel({
         <div ref={chatHistoryRef} className="h-full overflow-auto px-4 py-4 @[440px]:px-6 @[440px]:py-5 md:@[440px]:px-8">
           <div ref={threadRef} className="mx-auto flex w-full max-w-4xl flex-col gap-4 @[440px]:gap-6">
             {chatMessages.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center py-10 px-4 mt-8">
-            <div className="w-16 h-16 rounded-full bg-accent/10 flex items-center justify-center mb-6 border border-accent/20 shadow-sm">
-              <Sparkles size={28} className="text-accent" />
+              <div className="mt-2 flex flex-1 flex-col items-center justify-center px-2 py-6 @[440px]:mt-8 @[440px]:px-4 @[440px]:py-10">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-accent/20 bg-accent/10 shadow-sm @[440px]:mb-6 @[440px]:h-16 @[440px]:w-16">
+              <Sparkles size={26} className="text-accent" />
             </div>
-            <h2 className="text-xl font-bold text-body mb-2">想问点什么？</h2>
-            <p className="text-sm text-subtle mb-10 max-w-md text-center">直接输入问题，或者点下面的快捷提问。</p>
+            <h2 className="mb-2 text-lg font-bold text-body @[440px]:text-xl">想问点什么？</h2>
+            <p className="mb-6 max-w-md text-center text-sm text-subtle @[440px]:mb-10">直接输入问题，或者点下面的快捷提问。</p>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full max-w-2xl">
+            <div className="grid w-full max-w-2xl grid-cols-1 gap-3 @[500px]:grid-cols-2">
               {suggestedPrompts.map((prompt, idx) => {
                 const Icon = prompt.icon;
                 return (
@@ -358,7 +358,7 @@ export function WorkspaceChatPanel({
           hugging it. Header and composer now bracket the thread with the same
           optical rhythm. */}
       <div
-        className={`shrink-0 p-3 @[440px]:p-4 md:@[440px]:px-6 md:@[440px]:pb-5 md:@[440px]:pt-3 bg-transparent transition-all ${lockedContentClass}`}
+        className={`shrink-0 bg-transparent p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-all @[440px]:p-4 @[440px]:pb-[max(1rem,env(safe-area-inset-bottom))] md:@[440px]:px-6 md:@[440px]:pb-[max(1.25rem,env(safe-area-inset-bottom))] md:@[440px]:pt-3 ${lockedContentClass}`}
       >
         <div className="max-w-4xl mx-auto relative flex items-end rounded-3xl bg-surface/90 backdrop-blur-xl border border-line/80 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.2)] focus-within:border-accent/50 focus-within:ring-4 focus-within:ring-accent/10 transition-all group overflow-hidden">
           <textarea
@@ -523,7 +523,7 @@ function ConversationJumpRail({ turns, onJump, anchorRef }) {
       onPointerMove={(event) => activateNearestTurn(event)}
       onClick={(event) => activateNearestTurn(event, true)}
       onMouseLeave={() => setActiveTurnId(null)}
-      className="absolute top-1/2 z-20 -translate-y-1/2"
+      className="absolute top-1/2 z-20 hidden -translate-y-1/2 @[560px]:block"
       style={{ left: `${railLeft}px` }}
     >
       <div className="relative flex flex-col items-start gap-1.5 py-2">

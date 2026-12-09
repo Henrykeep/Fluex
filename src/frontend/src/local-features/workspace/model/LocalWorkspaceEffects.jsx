@@ -11,7 +11,9 @@ export function createLocalWorkspaceEffects(api) {
 
   return function LocalWorkspaceEffects({ state, dispatch }) {
     useEffect(() => {
-      if (!state.backendReady) {
+      if (
+        !state.backendReady
+      ) {
         return;
       }
 
@@ -42,7 +44,7 @@ export function createLocalWorkspaceEffects(api) {
           window.clearTimeout(timeoutId);
         }
       };
-    }, [dispatch, state.backendReady, state.settingsPanelOpen, state.downloadingRagModelKey]);
+    }, [dispatch, state.backendReady, state.settingsPanelOpen, state.downloadingRagModelKey, state.ui.ragEmbeddingProvider]);
 
     useEffect(() => {
       if (

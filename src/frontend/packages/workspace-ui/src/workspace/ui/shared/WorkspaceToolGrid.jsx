@@ -48,7 +48,7 @@ export function WorkspaceToolGrid({ items, onSelect }) {
        (224px) two columns fit from ~460px, so the default 640px pane shows a
        balanced pair (314px each) and the single-column case only survives in
        genuinely narrow panes. */
-    <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+    <div className="mx-auto grid w-full max-w-5xl gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
       {items.map(({ id, meta, status = null, description, disabled = false }, index) => {
         const Icon = meta.icon;
         return (

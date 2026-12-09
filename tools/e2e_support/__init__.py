@@ -1,1 +1,1 @@
-"""Shared support for VSummary end-to-end scenarios."""
+"""Shared support for Fluex end-to-end scenarios."""

@@ -9,9 +9,12 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL: "http://127.0.0.1:4193",
     trace: "on-first-retry",
     acceptDownloads: true,
+    launchOptions: {
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+    },
   },
   projects: [
     {
@@ -20,8 +23,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev",
-    url: "http://127.0.0.1:4173",
+    command: "npm run dev -- --host 127.0.0.1 --port 4193 --strictPort",
+    url: "http://127.0.0.1:4193",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
   },

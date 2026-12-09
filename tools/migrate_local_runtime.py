@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Copy a stopped VSummary Local runtime without deleting the source.")
+    parser = argparse.ArgumentParser(description="Copy a stopped Fluex Local runtime without deleting the source.")
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--target-root", type=Path, required=True)
     args = parser.parse_args()
@@ -50,7 +50,7 @@ def _require_database_stopped(source_root: Path) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
         client.settimeout(0.2)
         if client.connect_ex(("127.0.0.1", port)) == 0:
-            raise RuntimeError("Stop the VSummary backend before copying its MySQL runtime.")
+            raise RuntimeError("Stop the Fluex backend before copying its MySQL runtime.")
 
 
 def _ignore_runtime_locks(directory: str, names: list[str]) -> set[str]:

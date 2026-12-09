@@ -39,6 +39,7 @@ from backend.video_summary.infrastructure.config.settings import (
     load_settings,
     normalize_hf_endpoint,
     normalize_openai_base_url,
+    replace_agent_retrieval_embedding_profile_settings,
     replace_agent_retrieval_runtime_settings,
     replace_aliyun_bailian_asr_settings,
     replace_asr_provider,
@@ -107,6 +108,12 @@ class WorkspaceSettings:
         asr_model_quality: faster-whisper 模型 ID。
         transcription_mode: 转写模式（`fast` / `balanced` / `accurate`）。
         rag_embedding_device: RAG embedding 计算设备。
+        rag_embedding_provider: RAG embedding 提供方。
+        rag_embedding_model: RAG embedding 模型名。
+        rag_embedding_endpoint: 云端 embeddings 完整请求地址。
+        rag_embedding_dimensions: 云端返回向量维度；本地 provider 为 None。
+        has_rag_embedding_api_key: 云端 API Key 是否已保存。
+        rag_embedding_api_key_masked: 云端 API Key 掩码。
         rag_max_hits: 单次检索返回的最大命中数。
         rag_rerank_enabled: 是否启用 BGE 重排序（受 reranker 模型下载状态影响）。
         window_tokens: LLM 上下文窗口大小。
@@ -131,6 +138,12 @@ class WorkspaceSettings:
     has_asr_api_key: bool
     asr_api_key_masked: str
     rag_embedding_device: str
+    rag_embedding_provider: str
+    rag_embedding_model: str
+    rag_embedding_endpoint: str
+    rag_embedding_dimensions: int | None
+    has_rag_embedding_api_key: bool
+    rag_embedding_api_key_masked: str
     rag_max_hits: int
     rag_rerank_enabled: bool
     window_tokens: int
@@ -150,6 +163,17 @@ class WorkspaceSettings:
     chaoxing_request_delay_seconds: float
     chaoxing_init_course_delay_seconds: float
     output_language: str = "auto"
+
+
+@dataclass(frozen=True)
+class EmbeddingModelInfo:
+    """云端 embedding 模型发现结果（只暴露非敏感元数据）。"""
+
+    id: str
+    kind: str
+    default_dimensions: int | None
+    supported_dimensions: tuple[int, ...]
+    owned_by: str
 
 
 class SettingsServicePort(Protocol):
@@ -191,6 +215,11 @@ class SettingsServicePort(Protocol):
         asr_cloud_model: str = "paraformer-v2",
         asr_base_url: str = "https://dashscope.aliyuncs.com",
         asr_api_key: str | None = None,
+        rag_embedding_provider: str = "fastembed",
+        rag_embedding_model: str = "BAAI/bge-small-zh-v1.5",
+        rag_embedding_endpoint: str = "",
+        rag_embedding_dimensions: int | None = None,
+        rag_embedding_api_key: str | None = None,
         talk_custom_prompt: str = "",
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
@@ -220,6 +249,28 @@ class SettingsServicePort(Protocol):
         asr_api_key: str | None,
     ) -> str:
         """测试 ASR provider 连接，返回回执文本。"""
+        ...
+
+    def test_embedding_settings(
+        self,
+        *,
+        rag_embedding_provider: str,
+        rag_embedding_model: str,
+        rag_embedding_endpoint: str,
+        rag_embedding_dimensions: int | None,
+        rag_embedding_api_key: str | None,
+    ) -> str:
+        """测试云端 Embedding 连接，返回回执文本。"""
+        ...
+
+    def list_embedding_models(
+        self,
+        *,
+        rag_embedding_provider: str,
+        rag_embedding_endpoint: str,
+        rag_embedding_api_key: str | None,
+    ) -> list[EmbeddingModelInfo]:
+        """探测云端 embeddings 服务暴露的模型及维度。"""
         ...
 
     def update_provider_settings(
@@ -291,6 +342,10 @@ class SettingsService:
         )
         self._rag_model_manager = rag_model_manager
         self._settings_lock = Lock()
+        self._http_client = httpx.Client()
+
+    def close(self) -> None:
+        self._http_client.close()
 
     def get_workspace_settings(self) -> WorkspaceSettings:
         """把 `settings.toml` 转换为工作区可调配置视图。
@@ -318,6 +373,7 @@ class SettingsService:
             transcription_mode=settings.asr.faster_whisper.transcription_mode,
             **self._asr_cloud_view(settings, env_settings),
             rag_embedding_device=settings.agent_retrieval.embedding_device,
+            **self._rag_embedding_view(settings.agent_retrieval, env_settings),
             rag_max_hits=settings.agent_retrieval.max_hits,
             rag_rerank_enabled=rag_rerank_enabled,
             window_tokens=settings.agent_context.window_tokens,
@@ -367,6 +423,11 @@ class SettingsService:
         asr_cloud_model: str = "paraformer-v2",
         asr_base_url: str = "https://dashscope.aliyuncs.com",
         asr_api_key: str | None = None,
+        rag_embedding_provider: str = "fastembed",
+        rag_embedding_model: str = "BAAI/bge-small-zh-v1.5",
+        rag_embedding_endpoint: str = "",
+        rag_embedding_dimensions: int | None = None,
+        rag_embedding_api_key: str | None = None,
         talk_custom_prompt: str = "",
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
@@ -386,6 +447,11 @@ class SettingsService:
             asr_model_quality: faster-whisper 模型 ID。
             transcription_mode: 转写模式。
             rag_embedding_device: RAG embedding 设备。
+            rag_embedding_provider: RAG embedding 提供方。
+            rag_embedding_model: RAG embedding 模型名。
+            rag_embedding_endpoint: 云端 embeddings 完整请求地址。
+            rag_embedding_dimensions: 云端向量维度，必须是正整数。
+            rag_embedding_api_key: 新云端 API Key；None 表示保留现有值。
             rag_max_hits: 单次检索最大命中数。
             rag_rerank_enabled: 是否启用 BGE rerank。
             window_tokens: LLM 上下文窗口大小。
@@ -415,6 +481,39 @@ class SettingsService:
         normalized_embedding_device = rag_embedding_device.strip().lower()
         if normalized_embedding_device in {"gpu", "cuda"} and not capabilities.gpu_embedding_available:
             raise SettingsValidationError(capabilities.unavailable_reason or "本机不支持 FastEmbed GPU。")
+        normalized_embedding_provider = rag_embedding_provider.strip().lower()
+        if normalized_embedding_provider not in {"fastembed", "openai_compatible"}:
+            raise SettingsValidationError(
+                f"unsupported embedding provider '{normalized_embedding_provider}'"
+            )
+        normalized_embedding_model = rag_embedding_model.strip()
+        if not normalized_embedding_model:
+            raise SettingsValidationError("Embedding 模型名称不能为空。")
+        normalized_embedding_endpoint = rag_embedding_endpoint.strip()
+        if normalized_embedding_provider == "openai_compatible":
+            try:
+                from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+                    normalize_embedding_endpoint,
+                )
+
+                normalized_embedding_endpoint = normalize_embedding_endpoint(
+                    normalized_embedding_endpoint
+                )
+            except ValueError as error:
+                raise SettingsValidationError(
+                    "Embedding API 地址必须是完整的 http:// 或 https:// 地址。"
+                ) from error
+            if rag_embedding_dimensions is None or rag_embedding_dimensions <= 0:
+                raise SettingsValidationError("Embedding 向量维度必须是正整数。")
+            resolved_embedding_api_key = self._resolve_embedding_api_key(
+                normalized_embedding_provider,
+                rag_embedding_api_key,
+            )
+            if not resolved_embedding_api_key:
+                raise SettingsValidationError("请先填写 Embedding API Key。")
+        else:
+            normalized_embedding_endpoint = ""
+            rag_embedding_dimensions = None
         model_manager = (
             self._whisper_cpp_model_manager
             if normalized_asr_provider == "whisper_cpp"
@@ -503,6 +602,13 @@ class SettingsService:
                 max_hits=rag_max_hits,
                 rerank_enabled=rag_rerank_enabled,
             )
+            next_settings = replace_agent_retrieval_embedding_profile_settings(
+                next_settings,
+                embedding_provider=normalized_embedding_provider,
+                embedding_model=normalized_embedding_model,
+                embedding_endpoint=normalized_embedding_endpoint,
+                embedding_dimensions=rag_embedding_dimensions,
+            )
             next_settings = replace_agent_context_window_tokens(next_settings, window_tokens)
             next_settings = replace_agent_context_answer_detail_level(next_settings, answer_detail_level)
             next_settings = replace_agent_context_reasoning_effort(next_settings, reasoning_effort)
@@ -532,7 +638,10 @@ class SettingsService:
                 init_course_delay_seconds=chaoxing_init_course_delay_seconds,
             )
             save_settings(self._config_path, next_settings)
-            if asr_api_key is not None:
+            if asr_api_key is not None or (
+                normalized_embedding_provider == "openai_compatible"
+                and rag_embedding_api_key is not None
+            ):
                 env_settings = load_env_settings(self._root_dir)
                 save_env_settings(
                     self._root_dir,
@@ -544,19 +653,26 @@ class SettingsService:
                         hf_endpoint=env_settings.hf_endpoint,
                         dashscope_api_key=(
                             asr_api_key.strip()
-                            if normalized_asr_provider == "aliyun_bailian"
+                            if normalized_asr_provider == "aliyun_bailian" and asr_api_key is not None
                             else env_settings.dashscope_api_key
                         ),
                         deepgram_api_key=(
                             asr_api_key.strip()
-                            if normalized_asr_provider == "deepgram"
+                            if normalized_asr_provider == "deepgram" and asr_api_key is not None
                             else env_settings.deepgram_api_key
+                        ),
+                        embedding_api_key=(
+                            rag_embedding_api_key.strip()
+                            if normalized_embedding_provider == "openai_compatible"
+                            and rag_embedding_api_key is not None
+                            else env_settings.embedding_api_key
                         ),
                     ),
                 )
                 apply_runtime_env_overrides(self._root_dir)
 
         env_settings = load_env_settings(self._root_dir)
+        final_settings = load_settings(self._config_path, self._root_dir).agent_retrieval
         return WorkspaceSettings(
             theme=theme,
             show_takeaways=show_takeaways,
@@ -570,6 +686,7 @@ class SettingsService:
             transcription_mode=transcription_mode,
             **self._asr_cloud_view(next_settings, env_settings),
             rag_embedding_device=next_settings.agent_retrieval.embedding_device,
+            **self._rag_embedding_view(final_settings, env_settings),
             rag_max_hits=next_settings.agent_retrieval.max_hits,
             rag_rerank_enabled=next_settings.agent_retrieval.rerank_enabled,
             window_tokens=next_settings.agent_context.window_tokens,
@@ -650,10 +767,9 @@ class SettingsService:
             if not base_address.startswith(("http://", "https://")):
                 raise SettingsValidationError("Deepgram API 地址必须包含 http:// 或 https://。")
             try:
-                response = httpx.post(
-                    f"{base_address}/v1/auth/grant",
+                response = httpx.get(
+                    f"{base_address}/v1/auth/token",
                     headers={"Authorization": f"Token {api_key}"},
-                    json={},
                     timeout=10.0,
                 )
             except httpx.HTTPError as error:
@@ -689,6 +805,152 @@ class SettingsService:
             message = getattr(response, "message", "") or str(response)
             raise RuntimeError(f"阿里云百炼 ASR 连接失败：{code} {message}".strip())
         return "阿里云百炼 ASR 连接正常。"
+
+    def test_embedding_settings(
+        self,
+        *,
+        rag_embedding_provider: str,
+        rag_embedding_model: str,
+        rag_embedding_endpoint: str,
+        rag_embedding_dimensions: int | None,
+        rag_embedding_api_key: str | None,
+    ) -> str:
+        """用草稿参数发送一条最小 embedding 请求；不落盘任何配置或 Key。"""
+        if rag_embedding_provider.strip().lower() == "fastembed":
+            return "本地 FastEmbed 已选择；无需云端连接测试。"
+        if rag_embedding_provider.strip().lower() != "openai_compatible":
+            raise SettingsValidationError(
+                f"unsupported embedding provider '{rag_embedding_provider.strip().lower()}'"
+            )
+        model = rag_embedding_model.strip()
+        endpoint = rag_embedding_endpoint.strip()
+        if not model:
+            raise SettingsValidationError("Embedding 模型名称不能为空。")
+        try:
+            from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+                normalize_embedding_endpoint,
+            )
+
+            endpoint = normalize_embedding_endpoint(endpoint)
+        except ValueError as error:
+            raise SettingsValidationError(
+                "Embedding API 地址必须是完整的 http:// 或 https:// 地址。"
+            ) from error
+        if rag_embedding_dimensions is None or rag_embedding_dimensions <= 0:
+            raise SettingsValidationError("Embedding 向量维度必须是正整数。")
+        api_key = self._resolve_embedding_api_key("openai_compatible", rag_embedding_api_key)
+        if not api_key:
+            raise SettingsValidationError("请先填写 Embedding API Key。")
+        try:
+            from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+                ApiEmbedding,
+                ModelApiSettings,
+            )
+
+            settings = ModelApiSettings(
+                endpoint,
+                model,
+                api_key,
+                timeout_seconds=15,
+                dimensions=rag_embedding_dimensions,
+            )
+            embedding = ApiEmbedding(settings, batch_size=1, client=self._http_client)
+            vector = embedding.get_text_embedding("连接测试")
+        except ValueError as error:
+            raise SettingsValidationError(str(error)) from error
+        except Exception as error:
+            raise RuntimeError(_embedding_connection_error_message(error)) from error
+        if len(vector) != rag_embedding_dimensions:
+            raise RuntimeError(
+                f"Embedding 服务返回维度不符：预期 {rag_embedding_dimensions}，实际 {len(vector)}。"
+            )
+        return "云端 Embedding 连接正常。"
+
+    def list_embedding_models(
+        self,
+        *,
+        rag_embedding_provider: str,
+        rag_embedding_endpoint: str,
+        rag_embedding_api_key: str | None,
+    ) -> list[EmbeddingModelInfo]:
+        """从 OpenAI-compatible ``/models`` 接口读取 embedding 模型与维度。"""
+        provider = rag_embedding_provider.strip().lower()
+        if provider == "fastembed":
+            raise SettingsValidationError("本地 FastEmbed 无需拉取云端模型。")
+        if provider != "openai_compatible":
+            raise SettingsValidationError(f"unsupported embedding provider '{provider}'")
+        try:
+            from backend.video_summary.infrastructure.rag.embedding_endpoint import (
+                embedding_models_endpoint,
+                normalize_embedding_endpoint,
+            )
+
+            endpoint = normalize_embedding_endpoint(rag_embedding_endpoint)
+            models_endpoint = embedding_models_endpoint(endpoint)
+        except ValueError as error:
+            raise SettingsValidationError(
+                "Embedding API 地址必须是完整的 http:// 或 https:// 地址。"
+            ) from error
+        api_key = self._resolve_embedding_api_key("openai_compatible", rag_embedding_api_key)
+        if not api_key:
+            raise SettingsValidationError("请先填写 Embedding API Key。")
+
+        try:
+            response = self._http_client.get(
+                models_endpoint,
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=15,
+            )
+        except httpx.TimeoutException as error:
+            raise RuntimeError("拉取 Embedding 模型列表超时，请检查接口地址和网络连接。") from error
+        except httpx.HTTPError as error:
+            raise RuntimeError("无法连接 Embedding 模型列表接口，请检查接口地址和网络连接。") from error
+
+        if response.status_code == 401:
+            raise RuntimeError("拉取 Embedding 模型失败：API Key 无效或已过期。")
+        if response.status_code == 403:
+            raise RuntimeError("拉取 Embedding 模型失败：当前 API Key 没有读取模型列表的权限。")
+        if response.status_code == 404:
+            raise RuntimeError(
+                "Embedding 服务不支持 OpenAI 兼容的 /v1/models 接口，请手动填写模型名称和维度。"
+            )
+        if response.is_error:
+            detail = _provider_error_detail(response)
+            suffix = f"：{detail}" if detail else f" HTTP {response.status_code}。"
+            raise RuntimeError(f"拉取 Embedding 模型失败{suffix}")
+        try:
+            payload = response.json()
+        except ValueError as error:
+            raise RuntimeError("Embedding 模型列表返回的不是有效 JSON。") from error
+        raw_models = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            raise RuntimeError("Embedding 模型列表响应缺少 data 数组。")
+
+        models: list[EmbeddingModelInfo] = []
+        for item in raw_models:
+            if not isinstance(item, dict):
+                continue
+            model_id = item.get("id")
+            if not isinstance(model_id, str) or not model_id.strip():
+                continue
+            supported = _positive_int_list(item.get("supported_dimensions"))
+            default_dimensions = _positive_int(item.get("default_dimensions"))
+            if default_dimensions is None and len(supported) == 1:
+                default_dimensions = supported[0]
+            models.append(
+                EmbeddingModelInfo(
+                    id=model_id.strip(),
+                    kind=str(item.get("kind") or item.get("type") or "").strip(),
+                    default_dimensions=default_dimensions,
+                    supported_dimensions=tuple(supported),
+                    owned_by=str(item.get("owned_by") or "").strip(),
+                )
+            )
+
+        embedding_models = _select_embedding_models(models)
+        if not embedding_models:
+            raise RuntimeError("未在模型列表中找到 embedding 模型。")
+        return embedding_models
 
     def update_provider_settings(
         self,
@@ -842,6 +1104,7 @@ class SettingsService:
                 hf_endpoint=hf_endpoint,
                 dashscope_api_key=env_settings.dashscope_api_key,
                 deepgram_api_key=env_settings.deepgram_api_key,
+                embedding_api_key=env_settings.embedding_api_key,
             ),
         )
         apply_runtime_env_overrides(self._root_dir)
@@ -916,6 +1179,13 @@ class SettingsService:
             return asr_api_key.strip()
         return env_settings.deepgram_api_key if provider == "deepgram" else env_settings.dashscope_api_key
 
+    def _resolve_embedding_api_key(self, provider: str, embedding_api_key: str | None) -> str:
+        if embedding_api_key is not None:
+            return embedding_api_key.strip()
+        if provider == "openai_compatible":
+            return load_env_settings(self._root_dir).embedding_api_key
+        return ""
+
     def _asr_cloud_view(self, settings: AppSettings, env_settings: EnvSettings) -> dict[str, object]:
         if settings.asr.provider == "deepgram":
             return {
@@ -929,6 +1199,16 @@ class SettingsService:
             "asr_base_url": settings.asr.aliyun_bailian.base_url,
             "has_asr_api_key": bool(env_settings.dashscope_api_key),
             "asr_api_key_masked": _mask_api_key(env_settings.dashscope_api_key),
+        }
+
+    def _rag_embedding_view(self, settings, env_settings: EnvSettings) -> dict[str, object]:
+        return {
+            "rag_embedding_provider": settings.embedding_provider,
+            "rag_embedding_model": settings.embedding_model,
+            "rag_embedding_endpoint": settings.embedding_endpoint,
+            "rag_embedding_dimensions": settings.embedding_dimensions,
+            "has_rag_embedding_api_key": bool(env_settings.embedding_api_key),
+            "rag_embedding_api_key_masked": _mask_api_key(env_settings.embedding_api_key),
         }
 
 
@@ -971,9 +1251,101 @@ def _mask_api_key(api_key: str) -> str:
     return f"{normalized[:4]}{'*' * max(4, len(normalized) - 8)}{normalized[-4:]}"
 
 
+def _provider_error_detail(response: httpx.Response) -> str:
+    """Extract a short provider error message without leaking credentials."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text.strip()[:200]
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if isinstance(message, str) and message.strip():
+                return message.strip()[:200]
+        if isinstance(error, str) and error.strip():
+            return error.strip()[:200]
+        for key in ("message", "detail"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:200]
+    return ""
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.isdecimal() and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _positive_int_list(value: object) -> list[int]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[int] = []
+    for item in value:
+        parsed = _positive_int(item)
+        if parsed is not None and parsed not in result:
+            result.append(parsed)
+    return result
+
+
+def _looks_like_embedding_model_id(model_id: str) -> bool:
+    normalized = model_id.lower()
+    return any(
+        marker in normalized
+        for marker in (
+            "embed",
+            "bge",
+            "m3",
+            "e5",
+            "gte",
+            "jina",
+            "voyage",
+            "nomic",
+            "mxbai",
+            "arctic-embed",
+        )
+    )
+
+
+def _select_embedding_models(models: list[EmbeddingModelInfo]) -> list[EmbeddingModelInfo]:
+    """Prefer explicit ``kind=embedding``; otherwise use id heuristics."""
+    if any(model.kind for model in models):
+        return [
+            model
+            for model in models
+            if "embed" in model.kind.lower()
+            or (not model.kind and _looks_like_embedding_model_id(model.id))
+        ]
+    selected = [model for model in models if _looks_like_embedding_model_id(model.id)]
+    return selected or models
+
+
 def _is_model_timeout(error: Exception) -> bool:
     """判断异常是否表示"模型超时"：匹配 `TimeoutError` 或 message 中含 `timeout` / `timed out`。"""
     if isinstance(error, TimeoutError):
         return True
     message = str(error).lower()
     return "timeout" in message or "timed out" in message
+
+
+def _embedding_connection_error_message(error: BaseException) -> str:
+    code = getattr(error, "code", "")
+    if code in {"provider_unavailable", "provider_rate_limited"}:
+        if code == "provider_rate_limited":
+            return "云端 Embedding 服务限流，请稍后重试或降低 embedding_batch_size。"
+        return "云端 Embedding 服务暂时无法连接或请求超时，请检查网络和接口地址后重试。"
+    if code == "provider_request_rejected":
+        return "云端 Embedding 认证失败或拒绝请求，请检查 API Key、模型名称和接口权限。"
+    if code == "provider_invalid_embedding":
+        return "云端 Embedding 返回格式、向量维度或数量不符，请确认接口为 OpenAI-compatible /v1/embeddings。"
+    if code == "provider_invalid_response":
+        return "云端 Embedding 返回格式无效，请确认接口地址为完整的 /v1/embeddings URL。"
+    message = str(error)
+    if "timeout" in message.lower() or "timed out" in message.lower():
+        return "云端 Embedding 连接测试超时，请检查网络和接口地址。"
+    return f"云端 Embedding 连接测试失败：{message}"

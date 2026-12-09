@@ -24,6 +24,9 @@ from threading import Event, Lock, Thread
 from typing import Callable, Protocol
 
 from backend.bilibili.ytdlp_bilibili import build_video_download_task_id
+from backend.shared.browser_runtime import BROWSER_LOGIN_UNAVAILABLE_MESSAGE
+from backend.shared.cookie_header import normalize_cookie_header
+from backend.shared.ytdlp import parse_cookie_pairs
 from backend.video_summary.generation.ports import ProgressReporter
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
 
@@ -184,6 +187,36 @@ class ChaoxingDownloaderClient:
         """设置取消信号，中断正在进行的浏览器登录流程。"""
         self._init_cancel_event.set()
 
+    def init_with_cookie(self, cookie_header: str) -> bool:
+        """Validate a pasted Chaoxing cookie, warm course state, and persist it."""
+        header = normalize_cookie_header(cookie_header)
+        if not _has_chaoxing_login_cookie(header):
+            raise ValueError("超星 Cookie 缺少 UID，或缺少 vc3/p_auth_token 登录字段。")
+        try:
+            from chaoxing_downloader.auth_init import warm_course_cookies
+            from chaoxing_downloader.state import StatePaths, make_config_from_state, save_state
+        except ModuleNotFoundError as error:
+            if error.name != "chaoxing_downloader":
+                raise
+            raise RuntimeError("当前 Python 环境缺少 chaoxing-downloader 包，请先安装项目依赖。") from error
+
+        try:
+            merged_cookie, warmed_courses = warm_course_cookies(
+                header,
+                course_delay=self._init_course_delay_seconds,
+            )
+            paths = StatePaths.from_dir(str(self._state_dir))
+            config = make_config_from_state(merged_cookie, paths)
+            save_state(paths, config, warmed_courses)
+        except Exception as error:
+            detail = str(error).strip() or "未知错误"
+            raise RuntimeError(f"超星 Cookie 校验失败：{detail}") from error
+
+        with self._lock:
+            self._downloader = None
+            self._antispider_counts.clear()
+        return True
+
     def configure_delays(self, *, request_delay_seconds: float, init_course_delay_seconds: float) -> None:
         """更新请求延迟参数并清除现有下载器实例。
 
@@ -306,6 +339,9 @@ class ChaoxingDownloaderClient:
         except Exception as error:
             if _is_chaoxing_init_cancelled(error):
                 raise ChaoxingInitCancelled(CHAOXING_INIT_CANCELLED_MESSAGE) from error
+            error_message = str(error)
+            if "浏览器可执行文件路径" in error_message or "browser executable" in error_message.lower():
+                raise RuntimeError(BROWSER_LOGIN_UNAVAILABLE_MESSAGE) from error
             raise
 
     def _require_downloader_cls(self):
@@ -490,6 +526,11 @@ class ChaoxingCourseImporter:
     def init(self):
         """启动超星浏览器登录流程（委托给 ``ChaoxingDownloaderClient.init``）。"""
         return self._client.init()
+
+    def init_with_cookie(self, cookie_header: str) -> bool:
+        """使用浏览器 Cookie 完成超星登录并缓存课程列表。"""
+        with self._import_lock:
+            return self._client.init_with_cookie(cookie_header)
 
     def cancel_init(self) -> None:
         """取消正在进行的浏览器登录流程。"""
@@ -1011,6 +1052,11 @@ def _is_chaoxing_init_cancelled(error: BaseException) -> bool:
         若是 ``InitCancelled`` 则返回 ``True``。
     """
     return error.__class__.__name__ == "InitCancelled"
+
+
+def _has_chaoxing_login_cookie(cookie_header: str) -> bool:
+    names = {name for name, value in parse_cookie_pairs(cookie_header) if value}
+    return "UID" in names and bool({"vc3", "p_auth_token"} & names)
 
 
 def _validate_downloader_init_signature(downloader_cls) -> None:

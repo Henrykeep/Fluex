@@ -17,7 +17,10 @@ from backend.api.schemas.contracts import (
     ApplicationUpdateScheduleResponse,
     ApplicationUpdateStatusResponse,
     AsrApiKeyResponse,
+    DiscoverEmbeddingModelsRequest,
     DiscoverProviderModelsRequest,
+    EmbeddingModelInfoResponse,
+    EmbeddingModelsResponse,
     FasterWhisperModelResponse,
     ProviderApiKeyResponse,
     ProviderModelsResponse,
@@ -25,6 +28,7 @@ from backend.api.schemas.contracts import (
     RagModelResponse,
     RuntimeCapabilitiesResponse,
     TestAsrSettingsRequest,
+    TestEmbeddingSettingsRequest,
     TestProviderSettingsResponse,
     UpdateProviderSettingsRequest,
     UpdateWorkspaceSettingsRequest,
@@ -32,6 +36,7 @@ from backend.api.schemas.contracts import (
 )
 from backend.video_summary.infrastructure.persistence.control_plane_repository import ControlPlaneConflictError
 from backend.video_summary.infrastructure.config.settings import load_settings
+from backend.video_summary.infrastructure.rag.agent_memory.retrieval import build_embedding_profile
 from backend.video_summary.infrastructure.runtime_capabilities import detect_runtime_capabilities
 
 router = APIRouter()
@@ -101,36 +106,7 @@ def get_workspace_settings(container: ApiContainerDep) -> WorkspaceSettingsRespo
 def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
     capabilities = detect_runtime_capabilities()
     return WorkspaceSettingsResponse(
-        theme=settings.theme,
-        show_takeaways=settings.show_takeaways,
-        transcript_enhancement_enabled=settings.transcript_enhancement_enabled,
-        asr_provider=settings.asr_provider,
-        asr_model_quality=settings.asr_model_quality,
-        transcription_mode=settings.transcription_mode,
-        asr_cloud_model=settings.asr_cloud_model,
-        asr_base_url=settings.asr_base_url,
-        has_asr_api_key=settings.has_asr_api_key,
-        asr_api_key_masked=settings.asr_api_key_masked,
-        rag_embedding_device=settings.rag_embedding_device,
-        rag_max_hits=settings.rag_max_hits,
-        rag_rerank_enabled=settings.rag_rerank_enabled,
-        window_tokens=settings.window_tokens,
-        answer_detail_level=settings.answer_detail_level,
-        reasoning_effort=settings.reasoning_effort,
-        talk_custom_prompt=settings.talk_custom_prompt,
-        video_generation_concurrency=settings.video_generation_concurrency,
-        chapter_visual_mode=settings.chapter_visual_mode,
-        max_visual_input_images=settings.max_visual_input_images,
-        note_visual_mode=settings.note_visual_mode,
-        ai_summary_multimodal_enabled=settings.ai_summary_multimodal_enabled,
-        mindmap_visual_input=settings.mindmap_visual_input,
-        cards_visual_input=settings.cards_visual_input,
-        note_max_images=settings.note_max_images,
-        auto_generate_artifacts=list(settings.auto_generate_artifacts),
-        web_search_enabled=settings.web_search_enabled,
-        chaoxing_request_delay_seconds=settings.chaoxing_request_delay_seconds,
-        chaoxing_init_course_delay_seconds=settings.chaoxing_init_course_delay_seconds,
-        output_language=settings.output_language,
+        **_workspace_settings_payload(settings),
         runtime_capabilities=RuntimeCapabilitiesResponse(
             platform=capabilities.platform,
             accelerator=capabilities.accelerator,
@@ -141,11 +117,19 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
     )
 
 
+def _workspace_settings_payload(settings) -> dict[str, object]:
+    payload = settings.__dict__.copy()
+    payload.pop("runtime_capabilities", None)
+    payload["auto_generate_artifacts"] = list(settings.auto_generate_artifacts)
+    return payload
+
+
 @router.put("/api/settings", response_model=WorkspaceSettingsResponse)
 async def update_workspace_settings(
     request: UpdateWorkspaceSettingsRequest,
     container: ApiContainerDep,
     services: WorkspaceServicesDep,
+    context: WorkspaceContext = WorkspaceContextDep,
 ) -> WorkspaceSettingsResponse:
     """PUT /api/settings — 更新工作区设置。
 
@@ -163,6 +147,7 @@ async def update_workspace_settings(
         HTTPException(400): 配置值无效。
     """
     try:
+        previous_settings = load_settings(container.config_path, container.root_dir).agent_retrieval
         settings = container.settings_service.update_workspace_settings(
             theme=request.theme,
             show_takeaways=request.show_takeaways,
@@ -174,6 +159,11 @@ async def update_workspace_settings(
             asr_base_url=request.asr_base_url,
             asr_api_key=request.asr_api_key,
             rag_embedding_device=request.rag_embedding_device,
+            rag_embedding_provider=request.rag_embedding_provider,
+            rag_embedding_model=request.rag_embedding_model,
+            rag_embedding_endpoint=request.rag_embedding_endpoint,
+            rag_embedding_dimensions=request.rag_embedding_dimensions,
+            rag_embedding_api_key=request.rag_embedding_api_key,
             rag_max_hits=request.rag_max_hits,
             rag_rerank_enabled=request.rag_rerank_enabled,
             window_tokens=request.window_tokens,
@@ -196,6 +186,11 @@ async def update_workspace_settings(
         )
         services.invalidate_agent_graph_service()
         services.invalidate_agent_workspace_indexes()
+        if _embedding_profile_changed(
+            previous_settings,
+            load_settings(container.config_path, container.root_dir).agent_retrieval,
+        ):
+            container.job_repository.request_index_refresh(context.workspace_id)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -238,6 +233,66 @@ def test_asr_settings(
     except Exception as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     return TestProviderSettingsResponse(ok=True, message=response)
+
+
+@router.post("/api/settings/embedding/test", response_model=TestProviderSettingsResponse)
+def test_embedding_settings(
+    request: TestEmbeddingSettingsRequest,
+    container: ApiContainerDep,
+) -> TestProviderSettingsResponse:
+    """POST /api/settings/embedding/test — 用草稿参数调用一次云端 embedding。"""
+    try:
+        response = container.settings_service.test_embedding_settings(
+            rag_embedding_provider=request.rag_embedding_provider,
+            rag_embedding_model=request.rag_embedding_model,
+            rag_embedding_endpoint=request.rag_embedding_endpoint,
+            rag_embedding_dimensions=request.rag_embedding_dimensions,
+            rag_embedding_api_key=request.rag_embedding_api_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="云端 Embedding 连接测试失败，请检查接口配置。") from error
+    return TestProviderSettingsResponse(ok=True, message=response)
+
+
+@router.post("/api/settings/embedding/models", response_model=EmbeddingModelsResponse)
+def discover_embedding_models(
+    request: DiscoverEmbeddingModelsRequest,
+    container: ApiContainerDep,
+) -> EmbeddingModelsResponse:
+    """POST /api/settings/embedding/models — 拉取云端 Embedding 模型草稿列表。"""
+    try:
+        models = container.settings_service.list_embedding_models(
+            rag_embedding_provider=request.rag_embedding_provider,
+            rag_embedding_endpoint=request.rag_embedding_endpoint,
+            rag_embedding_api_key=request.rag_embedding_api_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="拉取 Embedding 模型失败，请检查接口配置。") from error
+    return EmbeddingModelsResponse(
+        models=[
+            EmbeddingModelInfoResponse(
+                id=model.id,
+                kind=model.kind,
+                default_dimensions=model.default_dimensions,
+                supported_dimensions=list(model.supported_dimensions),
+                owned_by=model.owned_by,
+            )
+            for model in models
+        ]
+    )
+
+
+def _embedding_profile_changed(previous, next_value) -> bool:
+    """判断 provider/endpoint/model/dimensions 等向量身份是否变化。"""
+    return build_embedding_profile(previous) != build_embedding_profile(next_value)
 
 
 @router.get("/api/provider-settings", response_model=ProviderSettingsResponse)
@@ -540,7 +595,9 @@ def list_rag_models(
 ) -> list[RagModelResponse]:
     """GET /api/rag/models — 列出可用的 RAG 嵌入模型。
 
-    返回所有 RAG 模型及其下载状态、用途（embedding/reranker）等信息。
+    返回所有 RAG 模型及其下载状态、用途（embedding/reranker）等信息；
+    云端 embedding provider 不管理本地 embedding 模型。仍返回 reranker 状态，
+    便于本地重排序继续配置。
 
     Args:
         container: FastAPI 依赖注入的 API 容器。
@@ -548,6 +605,12 @@ def list_rag_models(
     Returns:
         RagModelResponse 列表。
     """
+    provider = load_settings(container.config_path, container.root_dir).agent_retrieval.embedding_provider
+    models = (
+        container.rag_model_manager.list_models()
+        if provider == "fastembed"
+        else container.rag_model_manager.list_models(("reranker",))
+    )
     return [
         _with_active_model_job(
             _to_rag_model_response(model),
@@ -556,7 +619,7 @@ def list_rag_models(
             resource_id=f"rag:{model.key}",
             operation="prepare_rag_model",
         )
-        for model in container.rag_model_manager.list_models()
+        for model in models
     ]
 
 

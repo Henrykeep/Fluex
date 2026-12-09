@@ -87,6 +87,7 @@ class FakeContainer:
         self.config_path = root_dir / "config" / "settings.toml"
         self.settings_service = settings_service or FakeSettingsService()
         self.services = FakeWorkspaceServices()
+        self.job_repository = FakeJobRepository()
         self.context_provider = LocalWorkspaceContextProvider(workspace_id="workspace-1")
         self.workspace_services_provider = LocalWorkspaceServicesProvider(workspace_id="workspace-1")
         self.workspace_services_provider.install_services(self.services)
@@ -104,6 +105,14 @@ class FakeWorkspaceServices:
 
     def invalidate_agent_workspace_indexes(self) -> None:
         self.invalidate_agent_workspace_indexes_calls += 1
+
+
+class FakeJobRepository:
+    def __init__(self) -> None:
+        self.refresh_requests = []
+
+    def request_index_refresh(self, workspace_id: str) -> None:
+        self.refresh_requests.append(workspace_id)
 
 
 class FakeSettingsService:

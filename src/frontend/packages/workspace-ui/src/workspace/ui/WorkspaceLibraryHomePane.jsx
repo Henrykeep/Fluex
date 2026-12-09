@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowRight, Check, Layers, Link2, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import { ArrowUpRight, Check, Layers, Search, Trash2, Upload, X } from "lucide-react";
 
 import { blurVariant, staggerContainer } from "../../lib/animations";
 import { isBilibiliInboxSeries, isPlaygroundSeries } from "../model/workspaceControllerConstants";
 import { useWorkspaceRuntime } from "../../runtime/WorkspaceProvider";
 import { WorkspaceCover, formatDuration } from "./shared/WorkspaceCover";
 import { WorkspaceSelectionBar } from "./shared/WorkspaceSelectionControls";
+import { WorkspaceLibraryHero } from "./WorkspaceLibraryHero";
 
 const QUEUED_JOB_STATUSES = new Set(["queued", "retrying"]);
 const RUNNING_JOB_STATUSES = new Set(["running", "cancelling"]);
@@ -83,113 +84,6 @@ function describeSeries(series, jobStates) {
   return { total, processed, active, linked };
 }
 
-const LINK_PLACEHOLDER = "粘贴 B站、YouTube 或抖音链接，视频或合集链接皆可";
-
-/** The link input with the upload button inside it, shared by the start screen and the library. */
-function LinkField({ url, onChange, onUpload, large = false }) {
-  return (
-    <div className="relative min-w-0 flex-1">
-      <Link2 size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" />
-      <input
-        // Share sheets paste "【标题】 https://…", which type="url" rejects before submit; the
-        // server extracts the link from the text. inputMode keeps the URL keyboard on phones.
-        type="text"
-        inputMode="url"
-        autoComplete="off"
-        value={url}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={LINK_PLACEHOLDER}
-        aria-label="视频链接"
-        className={`w-full rounded-2xl border border-line bg-surface pl-11 text-strong shadow-sm outline-none transition-colors placeholder:text-ghost focus:border-accent ${onUpload ? "pr-14" : "pr-4"} ${large ? "h-[52px] text-base" : "h-12 text-[15px]"}`}
-      />
-      {onUpload ? (
-        <button
-          type="button"
-          onClick={onUpload}
-          aria-label="上传本地视频或音频"
-          className="group/upload absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-xl text-faint transition-colors hover:bg-soft hover:text-strong"
-        >
-          <Upload size={18} />
-          <span role="tooltip" className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 whitespace-nowrap rounded-lg bg-inverse px-2.5 py-1 text-xs font-medium text-on-inverse opacity-0 transition-opacity group-hover/upload:opacity-100 group-focus-visible/upload:opacity-100">
-            上传本地视频或音频
-          </span>
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** Compact link field shown above a non-empty library (hosts that import by link). */
-function LinkBar({ onStart, onUpload }) {
-  const [url, setUrl] = useState("");
-  const submit = (event) => {
-    event.preventDefault();
-    if (url.trim()) {
-      onStart(url.trim());
-      setUrl("");
-    }
-  };
-  return (
-    <form onSubmit={submit} className="flex w-full gap-2">
-      <LinkField url={url} onChange={setUrl} onUpload={onUpload} />
-      <button type="submit" disabled={!url.trim()} className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-2xl bg-accent px-5 text-sm font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent/90 disabled:bg-softer disabled:text-ghost disabled:shadow-none">
-        添加 <ArrowRight size={15} />
-      </button>
-    </form>
-  );
-}
-
-/** Hosts without link import (Local) open their own import panel from a field-shaped button. */
-function AddBar({ onAdd }) {
-  return (
-    <button
-      type="button"
-      onClick={onAdd}
-      className="group flex h-12 w-full items-center gap-3 rounded-2xl border border-line bg-surface pl-4 pr-1.5 text-left shadow-sm transition-colors hover:border-accent/50"
-    >
-      <Plus size={17} className="shrink-0 text-faint transition-colors group-hover:text-accent" />
-      <span className="min-w-0 flex-1 truncate text-[15px] text-faint">添加系列：贴链接、选本地文件或导入课程</span>
-      <span className="inline-flex h-9 shrink-0 items-center rounded-xl bg-accent px-4 text-sm font-semibold text-on-accent">添加</span>
-    </button>
-  );
-}
-
-/**
- * First screen for hosts that import by link (Cloud): one input instead of a choice between
- * "video" and "series" — the import preview resolves either kind from the same URL.
- */
-function StartFromLink({ onStart, onUpload, hint, extra }) {
-  const [url, setUrl] = useState("");
-  const submit = (event) => {
-    event.preventDefault();
-    if (url.trim()) onStart(url.trim());
-  };
-  return (
-    <motion.section variants={blurVariant} className="mx-auto flex w-full max-w-3xl flex-col items-center pt-[12dvh] text-center">
-      <h2 className="text-balance text-2xl font-bold text-strong md:text-3xl">把视频变成能检索、能提问的笔记</h2>
-      <form onSubmit={submit} className="mt-8 flex w-full flex-col gap-2 sm:flex-row">
-        <LinkField url={url} onChange={setUrl} onUpload={onUpload} large />
-        <button type="submit" disabled={!url.trim()} className="inline-flex h-[52px] items-center justify-center gap-1.5 rounded-2xl bg-accent px-6 text-sm font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent/90 disabled:bg-softer disabled:text-ghost disabled:shadow-none">
-          开始 <ArrowRight size={15} />
-        </button>
-      </form>
-      {hint ? <p className="mt-3 text-sm text-faint">{hint}</p> : null}
-      {extra ? <div className="mt-8 w-full">{extra}</div> : null}
-    </motion.section>
-  );
-}
-
-function StartWithoutLink({ onAdd, extra }) {
-  return (
-    <motion.section variants={blurVariant} className={`mx-auto flex w-full max-w-3xl flex-col items-center text-center ${extra ? "pt-[10dvh]" : "pt-[14dvh]"}`}>
-      <h2 className="text-balance text-2xl font-bold text-strong md:text-3xl">把视频变成能检索、能提问的笔记</h2>
-      <p className="mt-3 text-sm text-faint">导入一个合集、几个本地文件或一门课程，处理后就能看概括、查原话、向内容提问。</p>
-      <div className="mt-8 w-full"><AddBar onAdd={onAdd} /></div>
-      {extra ? <div className="mt-12 w-full">{extra}</div> : null}
-    </motion.section>
-  );
-}
-
 function RunningStrip({ jobs, videoIndex }) {
   const items = jobs.map((job) => ({ job, entry: videoIndex.get(job.resource.id) })).filter((item) => item.entry);
   if (!items.length) return null;
@@ -254,22 +148,20 @@ function CardShell({ onClick, label, stacked = false, selectable = false, select
       onClick={onClick}
       aria-label={label}
       aria-pressed={selectable ? selected : undefined}
-      className="group relative flex min-w-0 flex-col text-left outline-none"
+      className={`library-series-card group relative flex min-w-0 flex-col text-left outline-none ${selected ? "is-selected" : ""}`}
+      data-stacked={stacked || undefined}
     >
-      <div className={`relative w-full ${stacked ? "mt-2" : ""}`}>
-        {stacked ? (
-          <>
-            <span aria-hidden className="absolute inset-x-[14%] -top-2 h-6 rounded-xl bg-softer/80 transition-transform duration-300 group-hover:-translate-y-0.5" />
-            <span aria-hidden className="absolute inset-x-[7%] -top-1 h-6 rounded-xl bg-softer/80 transition-transform duration-300 group-hover:-translate-y-0.5" />
-          </>
-        ) : null}
-        <div className={`relative aspect-video w-full overflow-hidden rounded-2xl border bg-soft shadow-sm transition-all duration-300 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(28,25,23,0.12)] group-focus-visible:ring-4 group-focus-visible:ring-accent/25 dark:group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.4)] ${selected ? "border-accent ring-2 ring-accent" : "border-line/80"}`}>
-          {cover}
-          {selectable ? <SelectMark selected={selected} /> : null}
-        </div>
+      <div className="library-card-cover">
+        {cover}
+        {selectable ? <SelectMark selected={selected} /> : null}
       </div>
-      <strong className="mt-3 line-clamp-2 text-[15px] font-semibold leading-snug text-strong transition-colors group-hover:text-accent">{title}</strong>
-      <span className="mt-1 flex items-center gap-2 text-xs text-faint">{meta}</span>
+      <div className="library-card-body">
+        <span className="flex min-w-0 items-start gap-3">
+          <strong className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-snug text-strong">{title}</strong>
+          <span className="library-card-arrow"><ArrowUpRight size={15} /></span>
+        </span>
+        <span className="mt-2.5 flex min-h-4 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint">{meta}</span>
+      </div>
     </motion.button>
   );
 }
@@ -350,30 +242,27 @@ function BasketCard({ series, label, accentClassName, jobStates, onOpen }) {
 
 /** Kept in the first slot before the browser extension has added anything, so users know it exists. */
 function InboxPlaceholderCard({ comingSoon, installUrl }) {
-  // Hosts without a B站 inbox (Cloud) point the card at the extension download page instead.
-  if (installUrl) {
-    return (
-      <motion.a variants={blurVariant} href={installUrl} className="group hidden min-w-0 flex-col sm:flex">
-        <div className="relative flex aspect-video w-full flex-col items-center justify-center gap-2.5 rounded-2xl border-[1.5px] border-dashed border-line-strong bg-muted/70 px-6 text-center transition-colors group-hover:border-accent/40">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fb7299] text-sm font-black text-white shadow-sm">B</span>
-          <p className="text-sm leading-relaxed text-faint">在 B站看视频时，<br />在浏览器侧边栏查看总结</p>
-        </div>
-        <strong className="mt-3 text-[15px] font-semibold text-strong group-hover:text-accent">B站插件</strong>
-        <span className="mt-1 text-xs text-faint">下载并安装浏览器插件</span>
-      </motion.a>
-    );
-  }
-  return (
-    <motion.div variants={blurVariant} className="hidden min-w-0 flex-col sm:flex">
-      <div className="relative flex aspect-video w-full flex-col items-center justify-center gap-2.5 rounded-2xl border-[1.5px] border-dashed border-line-strong bg-muted/70 px-6 text-center">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#fb7299] text-sm font-black text-white shadow-sm">B</span>
-        <p className="text-sm leading-relaxed text-faint">在 B站看视频时，用浏览器扩展<br />一键加到这里</p>
+  const className = "library-series-card library-inbox-placeholder group hidden min-w-0 flex-col text-left sm:flex";
+  const content = (
+    <>
+      <div className="library-card-cover library-inbox-cover">
+        <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#fb7299] text-sm font-black text-white shadow-sm">B</span>
+        <p className="m-0 text-xs leading-relaxed text-faint">在 B站看视频时，<br />{installUrl ? "在浏览器侧边栏查看总结" : "用浏览器扩展一键加到这里"}</p>
         {comingSoon ? <span className="absolute left-2.5 top-2.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs font-medium text-faint">即将支持</span> : null}
       </div>
-      <strong className="mt-3 text-[15px] font-semibold text-strong">B站导入</strong>
-      <span className="mt-1 text-xs text-faint">浏览器扩展加入的视频会放在这里</span>
-    </motion.div>
+      <div className="library-card-body">
+        <span className="flex items-start gap-3">
+          <strong className="min-w-0 flex-1 text-[15px] font-semibold text-strong">{installUrl ? "B站插件" : "B站导入"}</strong>
+          <span className="library-card-arrow"><ArrowUpRight size={15} /></span>
+        </span>
+        <span className="mt-2.5 block text-xs text-faint">{installUrl ? "下载并安装浏览器插件" : "浏览器扩展加入的视频会放在这里"}</span>
+      </div>
+    </>
   );
+  // Hosts without a B站 inbox (Cloud) point the card at the extension download page instead.
+  return installUrl
+    ? <motion.a variants={blurVariant} href={installUrl} className={className}>{content}</motion.a>
+    : <motion.div variants={blurVariant} className={className}>{content}</motion.div>;
 }
 
 function SelectionBar({ selectedCount, totalCount, onSelectAll, onClear, onDelete }) {
@@ -502,23 +391,25 @@ export function WorkspaceLibraryHomePane({
       exit="exit"
       className="h-full w-full overflow-y-auto"
     >
-      <motion.div variants={staggerContainer} initial={false} animate="animate" className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-5 pb-16 pt-6 md:px-10 md:pt-8">
-        {empty ? (
-          linkStart
-            ? <StartFromLink onStart={linkStart.onStart} onUpload={linkStart.onUpload} hint={linkStart.hint} extra={linkStart.extra} />
-            : <StartWithoutLink onAdd={onAddSeries} extra={onboardingExtra} />
-        ) : (
+      <motion.div variants={staggerContainer} initial={false} animate="animate" className={`library-home mx-auto flex w-full max-w-7xl flex-col px-5 pb-20 pt-6 md:px-10 md:pt-8 ${empty ? "is-empty" : "is-populated"}`}>
+        <WorkspaceLibraryHero
+          empty={empty}
+          linkStart={linkStart}
+          onAddSeries={onAddSeries}
+          onboardingExtra={onboardingExtra}
+          seriesCount={regularSeries.length}
+          videoCount={totalVideos}
+        />
+        {!empty ? (
           <>
-            <motion.div variants={blurVariant}>
-              {linkStart ? <LinkBar onStart={linkStart.onStart} onUpload={linkStart.onUpload} /> : <AddBar onAdd={onAddSeries} />}
-            </motion.div>
-
             <RunningStrip jobs={jobs} videoIndex={videoIndex} />
 
-            <motion.header variants={blurVariant} className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-3">
-              <div className="flex items-baseline gap-3">
-                <h2 className="text-xl font-bold text-strong">我的系列</h2>
-                <span className="text-sm text-faint">{regularSeries.length} 个系列 · {totalVideos} 个视频</span>
+            <motion.header variants={blurVariant} className="library-section-header">
+              <div>
+                <div className="flex items-baseline gap-3">
+                  <h2 className="font-display text-xl font-semibold tracking-[-0.025em] text-strong">全部系列</h2>
+                  <span className="text-xs text-faint">{regularSeries.length} 个系列 · {totalVideos} 个视频</span>
+                </div>
               </div>
               <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
                 <div className="relative min-w-0 basis-full sm:w-56 sm:basis-auto sm:flex-none">
@@ -529,27 +420,27 @@ export function WorkspaceLibraryHomePane({
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder="搜索系列或视频"
                     aria-label="搜索系列或视频"
-                    className="h-9 w-full rounded-xl border border-line bg-surface pl-8 pr-3 text-sm text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50"
+                    className="h-10 w-full rounded-xl border border-line bg-surface pl-8 pr-3 text-sm text-body outline-none transition-colors placeholder:text-ghost focus:border-accent/50"
                   />
                 </div>
-                <div className="flex h-9 shrink-0 items-center rounded-xl bg-soft p-0.5" role="group" aria-label="排序">
+                <div className="flex h-10 shrink-0 items-center rounded-xl bg-soft p-0.5" role="group" aria-label="排序">
                   {SORTS.map((option) => (
                     <button key={option.id} type="button" onClick={() => setSort(option.id)} aria-pressed={sort === option.id}
-                      className={`h-8 rounded-[10px] px-3 text-xs font-semibold transition-colors ${sort === option.id ? "bg-surface text-strong shadow-sm" : "text-faint hover:text-body"}`}>
+                      className={`h-9 rounded-[10px] px-3 text-xs font-semibold transition-colors ${sort === option.id ? "bg-surface text-strong shadow-sm" : "text-faint hover:text-body"}`}>
                       {option.label}
                     </button>
                   ))}
                 </div>
                 {onRequestBulkDelete && regularSeries.length ? (
                   <button type="button" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
-                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${selecting ? "border-accent/40 bg-accent/10 text-accent" : "border-line bg-surface text-subtle hover:border-line-strong"}`}>
+                    className={`ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:ml-0 ${selecting ? "border-accent/40 bg-accent/10 text-accent" : "border-line bg-surface text-subtle hover:border-line-strong"}`}>
                     {selecting ? <><X size={13} /> 完成</> : "批量管理"}
                   </button>
                 ) : null}
               </div>
             </motion.header>
 
-            <motion.div variants={staggerContainer} initial="initial" animate="animate" className="grid grid-cols-1 gap-x-5 gap-y-7 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="系列列表">
+            <motion.div variants={staggerContainer} initial="initial" animate="animate" className="library-series-grid grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-label="系列列表">
               {showInboxCard && !selecting ? (
                 <BasketCard series={inbox} label="B站导入" accentClassName="bg-[#fb7299]" jobStates={jobStates} onOpen={onSelectSeries} />
               ) : showInboxPlaceholder ? <InboxPlaceholderCard comingSoon={inboxComingSoon} installUrl={inboxInstallUrl} /> : null}
@@ -582,7 +473,7 @@ export function WorkspaceLibraryHomePane({
               />
             ) : null}
           </>
-        )}
+        ) : null}
       </motion.div>
     </motion.section>
     {/* Outside the scrolling section so it covers the visible page however far it is scrolled. */}

@@ -1,1 +1,1 @@
-"""Self-update support for packaged vsummary releases."""
+"""Self-update support for packaged Fluex releases."""

@@ -3,9 +3,12 @@ from __future__ import annotations
 import tempfile
 import unittest
 import json
+import sys
+import types
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
+from unittest.mock import Mock, patch
 
 from backend.chaoxing.chaoxing_api import (
     CHAOXING_ANTISPIDER_MESSAGE,
@@ -182,6 +185,55 @@ class ChaoxingDownloaderClientTests(unittest.TestCase):
         self.assertTrue(_RecordingInitDownloader.cancel_check())
         self.assertEqual(_RecordingInitDownloader.request_delay, 0.2)
         self.assertEqual(_RecordingInitDownloader.course_delay, 0.3)
+
+    def test_init_with_cookie_warms_and_persists_validated_login_state(self) -> None:
+        warm_course_cookies = Mock(return_value=("UID=42; vc3=warm", [{"course_key": "course-1"}]))
+        paths = object()
+        state_paths = types.SimpleNamespace(from_dir=Mock(return_value=paths))
+        config = object()
+        make_config_from_state = Mock(return_value=config)
+        save_state = Mock()
+        auth_init_module = types.ModuleType("chaoxing_downloader.auth_init")
+        auth_init_module.warm_course_cookies = warm_course_cookies
+        state_module = types.ModuleType("chaoxing_downloader.state")
+        state_module.StatePaths = state_paths
+        state_module.make_config_from_state = make_config_from_state
+        state_module.save_state = save_state
+        package = types.ModuleType("chaoxing_downloader")
+        package.auth_init = auth_init_module
+        package.state = state_module
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules,
+            {
+                "chaoxing_downloader": package,
+                "chaoxing_downloader.auth_init": auth_init_module,
+                "chaoxing_downloader.state": state_module,
+            },
+        ):
+            client = ChaoxingDownloaderClient(
+                state_dir=Path(tmp),
+                init_course_delay_seconds=1.25,
+            )
+
+            configured = client.init_with_cookie("Cookie: UID=42;\n vc3=token\n")
+
+            self.assertTrue(configured)
+            warm_course_cookies.assert_called_once_with("UID=42; vc3=token", course_delay=1.25)
+            state_paths.from_dir.assert_called_once_with(tmp)
+            make_config_from_state.assert_called_once_with("UID=42; vc3=warm", paths)
+            save_state.assert_called_once_with(paths, config, [{"course_key": "course-1"}])
+
+    def test_init_with_cookie_rejects_incomplete_cookie_without_writing_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ChaoxingDownloaderClient(state_dir=Path(tmp))
+
+            with self.assertRaisesRegex(ValueError, "缺少 UID"):
+                client.init_with_cookie("vc3=token")
+            with self.assertRaisesRegex(ValueError, "缺少 vc3/p_auth_token"):
+                client.init_with_cookie("UID=42")
+
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_antispider_clears_state_and_requires_reinit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

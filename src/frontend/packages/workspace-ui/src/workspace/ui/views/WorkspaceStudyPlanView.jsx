@@ -205,7 +205,7 @@ export function WorkspaceStudyPlanView({ scope, seriesId, videoId, available, se
       );
     }
     return (
-      <div className="flex flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
         <section className="flex flex-wrap items-center justify-between gap-4">
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-subtle">
             <span className="font-semibold text-body">{formatDayRange(videoSessions)}</span>
@@ -235,7 +235,7 @@ export function WorkspaceStudyPlanView({ scope, seriesId, videoId, available, se
   });
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
       <section className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-[min(100%,18rem)] flex-1">
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-subtle">
@@ -316,7 +316,7 @@ function SessionList({ sessions, scope, toggledSessions = null, onToggleExpanded
             key={session.index}
             className={`rounded-4xl border ${expanded ? "workspace-elevated-panel p-5 @[480px]:p-6" : "border-line-soft bg-surface px-5 py-4"} ${session.isToday && expanded ? "border-accent/50" : ""} ${session.completedOn ? "opacity-70" : ""}`}
           >
-            <header className="flex items-center justify-between gap-4">
+            <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <button
                 type="button"
                 onClick={() => onToggleExpanded?.(session.index)}

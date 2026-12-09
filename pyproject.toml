@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vsummary-core"
 version = "0.5.0a30"
-description = "Public Core contracts and services for VSummary"
+description = "Public Core contracts and services for Fluex"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
@@ -32,6 +32,7 @@ dependencies = [
     "opencc-python-reimplemented>=0.1,<1",
     "pandas>=2.2,<3",
     "pillow>=11,<12",
+    "qrcode>=8,<9",
     "pydantic>=2,<3",
     "PyMySQL>=1.1,<2",
     "python-multipart>=0.0.18,<1",

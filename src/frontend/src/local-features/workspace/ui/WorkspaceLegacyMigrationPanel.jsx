@@ -119,7 +119,7 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
     <section data-testid="legacy-migration-panel" className="space-y-4 pt-6">
       <div className="mb-2">
         <h4 className="text-2xl font-bold text-strong">旧版数据迁移</h4>
-        <p className="mt-2 text-[13px] text-subtle">选择旧版 VSummary 目录，检查 data、workspace 和 videos 后再开始迁移。</p>
+        <p className="mt-2 text-[13px] text-subtle">选择旧版目录，检查 data、workspace 和 videos 后再开始迁移。</p>
       </div>
       <WorkspaceSettingRow title="旧版目录" description={path ? `来源：${path}` : ""}>
         <button type="button" onClick={() => void selectSource()} disabled={busy || run?.status === "running"} className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-surface px-4 py-2.5 text-sm font-bold text-body transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50">
