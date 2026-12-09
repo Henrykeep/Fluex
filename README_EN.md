@@ -76,7 +76,7 @@ With the MCP server connected, an AI assistant can create series, import local m
 - **Import from links.** Bilibili (including collections), YouTube and Douyin links are supported. Douyin currently supports single videos only, not collections.
 - **MCP workflow.** AI assistants can create and manage series, import local media or Bilibili links, track progress and export Markdown through MCP tools.
 - **Local first.** Videos, transcripts, summaries, notes and the search index stay in local folders. Nothing is uploaded anywhere except the requests sent to the model provider you configure (bring your own API key; OpenAI-compatible APIs and Ollama are supported).
-- **Easy start on Windows.** CPU and GPU bundles are available: unzip and run `start.bat`.
+- **Easy start on Windows.** Once the bundles are published, CPU and GPU builds can be unzipped and started with `start.bat`.
 
 ---
 
@@ -169,4 +169,3 @@ Questions and feedback are welcome in [GitHub Issues](https://github.com/Henryke
 ## Acknowledgements
 
 - [Linux Do](https://linux.do)
-- [@maolilup](https://github.com/maolilup) (mind maps and export) and [@imexlovery](https://github.com/imexlovery) (macOS build, local model downloads) for their code contributions

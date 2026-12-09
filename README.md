@@ -85,7 +85,7 @@ Fluex 是一款**本地优先**的视频 AI 总结工具。导入视频后，它
 - **五套界面风格**：Lumen、iOS、OpenAI、Claude、Notion 五套完整设计，搭配浅色 / 深色 / 跟随系统主题，选择会保存在当前设备。
 - **MCP 自动化工作流**：通过 MCP 工具让 AI 助手创建和管理视频系列，导入本地媒体或 Bilibili 链接，跟踪处理进度，并导出 Markdown。
 - **本地优先**：原始视频、转写结果、摘要、笔记和知识索引都保存在本地目录；除了调用你配置的模型供应商外，不需要把视频上传到第三方平台。
-- **低门槛启动**：Windows 提供 CPU / GPU 两种整合包，下载解压后运行 `start.bat` 即可使用。
+- **低门槛启动**：整合包发布后，Windows 用户可下载 CPU / GPU 版本，解压运行 `start.bat` 即可使用。
 
 ---
 
@@ -197,4 +197,3 @@ Fluex 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接�
 ## 特别致谢
 
 - [Linux Do](https://linux.do)
-- [@maolilup](https://github.com/maolilup)（思维导图与导出）和 [@imexlovery](https://github.com/imexlovery)（macOS 构建、本地模型下载）贡献的代码
