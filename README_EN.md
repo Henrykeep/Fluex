@@ -8,14 +8,12 @@ Turn long videos into chapter notes you can search and ask questions about, on y
 
 [中文](README.md) | **English**
 
-[![Release](https://img.shields.io/github/v/release/alpha03123/vsummary?include_prereleases&label=release&color=2563EB)](https://github.com/alpha03123/vsummary/releases)
-[![Downloads](https://img.shields.io/github/downloads/alpha03123/vsummary/total?label=downloads&color=16A34A)](https://github.com/alpha03123/vsummary/releases)
-[![Stars](https://img.shields.io/github/stars/alpha03123/vsummary?style=flat&color=EAB308)](https://github.com/alpha03123/vsummary/stargazers)
+[![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=222)
 ![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
-![License](https://img.shields.io/github/license/alpha03123/vsummary?label=License)
+![License](https://img.shields.io/github/license/Henrykeep/Fluex?label=License)
 
 ### [Hosted version: vsummary.net](https://vsummary.net/g/readme-en)
 
@@ -23,7 +21,7 @@ Don't want to install anything? [vsummary.net](https://vsummary.net/g/readme-en)
 
 If Fluex saves you some time, a ⭐ **Star** helps a lot. The project is maintained by one person.
 
-<a href="https://vsummary.net/g/readme-en"><img src="./assets/showcase-home.png" width="860" alt="vsummary.net home page" /></a>
+<a href="https://vsummary.net/g/readme-en"><img src="./assets/showcase-home.png" width="860" alt="Fluex Cloud home page" /></a>
 
 </div>
 
@@ -84,9 +82,7 @@ With the MCP server connected, an AI assistant can create series, import local m
 
 ## Quick start
 
-### Windows bundle (easiest)
-
-Download the CPU or GPU bundle from the [latest release](https://github.com/alpha03123/vsummary/releases/latest), unzip it and run `start.bat`. MySQL, the browser extension and the Douyin parser are included. Then open the web UI and configure your model provider in the settings page.
+> The Windows CPU/GPU bundles are not published on this repository yet (GitHub Releases is currently empty). Until they are, install from source below.
 
 ### From source
 
@@ -95,8 +91,8 @@ All three setups create a Conda environment named `vsummary`. Pick the one that 
 **Windows + NVIDIA GPU**
 
 ```powershell
-git clone https://github.com/alpha03123/vsummary.git
-cd vsummary
+git clone https://github.com/Henrykeep/Fluex.git
+cd Fluex
 conda env create -f environment.yml
 conda activate vsummary
 python -m pip install --no-deps -r requirements.nodeps.txt
@@ -112,8 +108,8 @@ start.bat
 
 ```bash
 brew install mysql@8.4 whisper-cpp ffmpeg node@22
-git clone https://github.com/alpha03123/vsummary.git
-cd vsummary
+git clone https://github.com/Henrykeep/Fluex.git
+cd Fluex
 conda env create -f environment.cpu.yml
 conda activate vsummary
 python -m pip install --no-deps -r requirements.nodeps.txt
@@ -122,6 +118,10 @@ cd src/frontend && npm ci && npm run build && cd ../..
 ```
 
 `start.command` starts a private MySQL instance, runs migrations and opens `http://127.0.0.1:4173`.
+
+### Windows bundle
+
+Once the bundles are published, download the CPU or GPU build from [GitHub Releases](https://github.com/Henrykeep/Fluex/releases), unzip it and run `start.bat`. MySQL, the browser extension and the Douyin parser are included. Then open the web UI and configure your model provider in the settings page.
 
 ### MySQL for source installs
 
@@ -158,13 +158,13 @@ See [docs/questions.md](docs/questions.md) (Chinese).
 
 ## Star history
 
-<a href="https://star-history.com/#alpha03123/vsummary&Date">
-  <img src="https://api.star-history.com/svg?repos=alpha03123/vsummary&type=Date" width="600" alt="Fluex star history" />
+<a href="https://star-history.com/#Henrykeep/Fluex&Date">
+  <img src="https://api.star-history.com/svg?repos=Henrykeep/Fluex&type=Date" width="600" alt="Fluex star history" />
 </a>
 
 ## Community
 
-Questions and feedback are welcome in [GitHub Issues](https://github.com/alpha03123/vsummary/issues). There is also a Chinese-language QQ group: https://qm.qq.com/q/nxKBApDVF
+Questions and feedback are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues). There is also a Chinese-language QQ group: https://qm.qq.com/q/nxKBApDVF
 
 ## Acknowledgements
 

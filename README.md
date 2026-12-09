@@ -8,8 +8,6 @@
 
 **中文** | [English](README_EN.md)
 
-[![最新版本](https://img.shields.io/github/v/release/Henrykeep/Fluex?include_prereleases&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=2563EB)](https://github.com/Henrykeep/Fluex/releases)
-[![下载量](https://img.shields.io/github/downloads/Henrykeep/Fluex/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&color=16A34A)](https://github.com/Henrykeep/Fluex/releases)
 [![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
 [![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-%E5%8A%A0%E5%85%A5%E4%BA%A4%E6%B5%81-12B7F5)](https://qm.qq.com/q/nxKBApDVF)
 
@@ -93,9 +91,7 @@ Fluex 是一款**本地优先**的视频 AI 总结工具。导入视频后，它
 
 ## 快速开始
 
-### Windows 整合包（推荐）
-
-从 [GitHub Releases](https://github.com/Henrykeep/Fluex/releases) 下载 CPU 或 GPU 整合包，解压后运行 `start.bat`。整合包内置 MySQL、浏览器插件和抖音解析组件，启动后在网页中配置模型供应商即可。
+> Windows CPU / GPU 整合包尚未在本仓库发布（GitHub Releases 目前为空），发布前请先按「从源码运行」安装。
 
 ### 从源码运行
 
@@ -131,6 +127,10 @@ cd src/frontend && npm ci && npm run build && cd ../..
 ```
 
 `start.command` 会启动私有 MySQL 实例、执行数据库迁移并打开 `http://127.0.0.1:4173`。
+
+### Windows 整合包
+
+整合包发布后，可直接从 [GitHub Releases](https://github.com/Henrykeep/Fluex/releases) 下载 CPU / GPU 版本，解压运行 `start.bat` 即可。整合包内置 MySQL、浏览器插件和抖音解析组件，启动后在网页中配置模型供应商即可。
 
 ### 云端 ASR（可选）
 
