@@ -9,22 +9,11 @@
 **中文** | [English](README_EN.md)
 
 [![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
-[![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-%E5%8A%A0%E5%85%A5%E4%BA%A4%E6%B5%81-12B7F5)](https://qm.qq.com/q/nxKBApDVF)
-
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=222)
 ![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
 ![Deepgram](https://img.shields.io/badge/Deepgram-Cloud%20ASR-13EF93)
 ![License](https://img.shields.io/github/license/Henrykeep/Fluex?label=License)
-
-### [Fluex 在线版](https://vsummary.net/g/readme)
-
-**不想自己部署？** 直接打开 [vsummary.net](https://vsummary.net/g/readme)，无需安装环境，每天还有免费额度可以领取。<br />
-（目前仍是早期开发版，遇到问题欢迎反馈。）
-
-<a href="https://vsummary.net/g/readme"><img src="https://img.shields.io/badge/%E7%AB%8B%E5%8D%B3%E4%BD%93%E9%AA%8C-FLUEX%20CLOUD-2563EB?style=for-the-badge" alt="立即体验 Fluex Cloud" /></a>
-
-<a href="https://vsummary.net/g/readme"><img src="./assets/showcase-home.png" width="860" alt="Fluex 在线版首页" /></a>
 
 </div>
 
@@ -32,46 +21,9 @@
 
 ## Fluex 是什么
 
-Fluex 是一款**本地优先**的视频 AI 总结工具。导入视频后，它会自动完成语音转写，并生成 AI 概况、章节纪要、思维导图、知识卡片和笔记；你可以围绕单个视频或整个系列提问，把长课程、讲座、播客和会议录像变成真正可检索的知识库。
+Fluex 是一款本地优先的视频 AI 总结工具。导入视频后，它会自动完成语音转写，并生成 AI 概况、章节纪要、思维导图、知识卡片和笔记；你可以围绕单个视频或整个系列提问，把长课程、讲座、播客和会议录像变成可检索的知识库。
 
-视频、转写、摘要和知识索引都保存在本机。除了调用你自己配置的模型服务外，内容不会上传到任何第三方平台。
-
-## 功能展示
-
-### 视频工作区
-
-一个视频处理完，会得到章节纪要和 AI 概括。其中的编号对应原视频里的出处，点击即可跳转。
-
-<img src="./assets/showcase-workspace.png" alt="视频工作区：章节纪要和 AI 概括" />
-
-### 思维导图和知识卡片
-
-同一个视频还能生成思维导图和知识卡片。面板可以左右或上下拆分，自由组合多面板使用。
-
-<img src="./assets/showcase-mindmap-cards.png" alt="思维导图和知识卡片" />
-
-### 系列问答
-
-把几个视频放进一个系列，就能一起提问。回答会综合每个视频的内容，编号可以直接跳转到原文位置。
-
-<img src="./assets/showcase-series-chat.png" alt="围绕整个系列提问" />
-
-### 浏览器插件
-
-在 Bilibili 看视频时，浏览器侧边栏会直接显示当前视频的 AI 概括、章节、思维导图和知识卡片。安装方法见[浏览器插件教程](docs/browser-extension.md)。
-
-<img src="./assets/showcase-browser-extension.png" alt="浏览器插件：在 Bilibili 页面旁边查看 AI 概括" />
-
-<details>
-<summary><b>MCP：让 AI 助手整理本地录音</b></summary>
-
-<br />
-
-接入 MCP 后，AI 助手可以创建系列、导入本地媒体、发起处理并导出 Markdown。下面是把两段录音整理成一份结构化总结的过程。
-
-<img src="./assets/showcase-mcp-recording-summary.gif" alt="MCP 处理并总结本地录音" />
-
-</details>
+视频、转写、摘要和知识索引默认保存在本机。除了调用你自己配置的模型服务外，内容不会上传到第三方平台。
 
 ## 核心特性
 
@@ -85,13 +37,10 @@ Fluex 是一款**本地优先**的视频 AI 总结工具。导入视频后，它
 - **五套界面风格**：Lumen、iOS、OpenAI、Claude、Notion 五套完整设计，搭配浅色 / 深色 / 跟随系统主题，选择会保存在当前设备。
 - **MCP 自动化工作流**：通过 MCP 工具让 AI 助手创建和管理视频系列，导入本地媒体或 Bilibili 链接，跟踪处理进度，并导出 Markdown。
 - **本地优先**：原始视频、转写结果、摘要、笔记和知识索引都保存在本地目录；除了调用你配置的模型供应商外，不需要把视频上传到第三方平台。
-- **低门槛启动**：整合包发布后，Windows 用户可下载 CPU / GPU 版本，解压运行 `start.bat` 即可使用。
-
----
 
 ## 快速开始
 
-> Windows CPU / GPU 整合包尚未在本仓库发布（GitHub Releases 目前为空），发布前请先按「从源码运行」安装。
+> Windows CPU / GPU 整合包尚未在本仓库发布（GitHub Releases 目前为空），请先按「从源码运行」安装。
 
 ### 从源码运行
 
@@ -171,25 +120,17 @@ Fluex 提供 Chrome 浏览器插件。观看 Bilibili 视频时，可以直接�
 
 ## 数据目录
 
-- `%LOCALAPPDATA%\VSummary\blobs/`：当前版本的视频和二进制制品；设置 `VSUMMARY_DATA` 时使用指定的数据根目录
-- `videos/`、`workspace/`：旧版本的原始视频和工作产物；旧目录导入由「设置 → 应用更新 → 旧版数据迁移」启动
+- `%LOCALAPPDATA%\VSummary\blobs/`：视频和二进制制品；设置 `VSUMMARY_DATA` 时使用指定的数据根目录
 - `data/models/`：本地模型文件
 
 ## 常见问题
 
 常见问题见 [docs/questions.md](docs/questions.md)。
 
-## Star 趋势
+## 反馈
 
-如果 Fluex 帮你省下了看视频的时间，欢迎点个 Star。
+遇到问题或有功能建议，欢迎提交 [GitHub Issues](https://github.com/Henrykeep/Fluex/issues)。
 
-<a href="https://star-history.com/#Henrykeep/Fluex&Date">
-  <img src="https://api.star-history.com/svg?repos=Henrykeep/Fluex&type=Date" width="600" alt="Fluex Star 趋势" />
-</a>
+## 许可证
 
-## 沟通和联系
-
-- 遇到问题或有功能建议，欢迎提交 [GitHub Issues](https://github.com/Henrykeep/Fluex/issues)
-- QQ 群：点击加入【Fluex 交流沟通群】：https://qm.qq.com/q/nxKBApDVF
-
-<img src="./assets/qq-group-qrcode.jpg" width="240" alt="Fluex 交流群二维码" />
+本项目使用 Apache License 2.0，详见 [LICENSE](LICENSE)。

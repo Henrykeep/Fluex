@@ -4,67 +4,25 @@
 
 # Fluex
 
-Turn long videos into chapter notes you can search and ask questions about, on your own machine.
+Turn long videos into a local knowledge base you can search and question.
 
 [中文](README.md) | **English**
 
 [![Stars](https://img.shields.io/github/stars/Henrykeep/Fluex?style=flat&color=EAB308)](https://github.com/Henrykeep/Fluex/stargazers)
-
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=222)
 ![faster--whisper](https://img.shields.io/badge/faster--whisper-Local%20ASR-2E8B57)
 ![License](https://img.shields.io/github/license/Henrykeep/Fluex?label=License)
 
-### [Hosted version: vsummary.net](https://vsummary.net/g/readme-en)
-
-Don't want to install anything? [vsummary.net](https://vsummary.net/g/readme-en) runs the same tool in the browser, with a free daily quota. The hosted UI is in Chinese and it is still an early build.
-
-If Fluex saves you some time, a ⭐ **Star** helps a lot. The project is maintained by one person.
-
-<a href="https://vsummary.net/g/readme-en"><img src="./assets/showcase-home.png" width="860" alt="Fluex Cloud home page" /></a>
-
 </div>
-
-> The app UI and the detailed docs under `docs/` are currently in Chinese. This page covers what the tool does and how to get it running.
 
 ---
 
-## What it looks like
+## What is Fluex
 
-### Video workspace
+Fluex is a local-first video AI summarizer. After you import a video, it transcribes the audio and generates an AI overview, chapter notes, a mind map, knowledge cards and notes. You can ask questions about a single video or a whole series, turning long courses, talks, podcasts and meeting recordings into a searchable knowledge base.
 
-Each processed video gets chapter notes and an AI overview. The numbered citations point back to the exact spot in the original video.
-
-<img src="./assets/showcase-workspace.png" alt="Video workspace with chapter notes and AI overview" />
-
-### Mind maps and knowledge cards
-
-The same video can also produce a mind map and a set of knowledge cards. Panels can be split side by side or stacked.
-
-<img src="./assets/showcase-mindmap-cards.png" alt="Mind map and knowledge cards" />
-
-### Ask questions across a series
-
-Put several videos into one series and ask questions about all of them at once. Answers draw on every video in the series, and the citations jump to the source passage.
-
-<img src="./assets/showcase-series-chat.png" alt="Q&A across a whole series" />
-
-### Browser extension
-
-While watching a video on Bilibili, a Chrome side panel shows its AI overview, chapters, mind map and knowledge cards. See the [extension guide](docs/browser-extension.md) (Chinese).
-
-<img src="./assets/showcase-browser-extension.png" alt="Browser extension showing the AI overview next to a Bilibili video" />
-
-<details>
-<summary><b>MCP: let an AI assistant process local recordings</b></summary>
-
-<br />
-
-With the MCP server connected, an AI assistant can create series, import local media, start processing and export Markdown. Below, two recordings are turned into one structured summary.
-
-<img src="./assets/showcase-mcp-recording-summary.gif" alt="MCP processing and summarizing local recordings" />
-
-</details>
+Videos, transcripts, summaries and the search index stay on your machine by default. Nothing is uploaded anywhere except the requests sent to the model service you configure.
 
 ## Features
 
@@ -73,20 +31,19 @@ With the MCP server connected, an AI assistant can create series, import local m
 - **Deep reading of a single video.** Every video has its own workspace with the player, AI overview, chapter summaries, mind map, knowledge cards and notes.
 - **Jump straight to the source.** Click a chapter card or any transcript segment and the video seeks to that moment and starts playing.
 - **Chat with your videos.** Ask about one video or a whole series; answers are grounded in the transcripts, summaries, notes and cards already generated.
-- **Import from links.** Bilibili (including collections), YouTube and Douyin links are supported. Douyin currently supports single videos only, not collections.
+- **Local or cloud transcription.** Use local Faster-Whisper or whisper.cpp, or a cloud provider such as Deepgram or Alibaba Cloud Bailian. Cloud ASR needs no local model download and no local GPU.
+- **Import from links.** Bilibili (including collections, with QR login), YouTube and Douyin links are supported. Douyin currently supports single videos only, not collections.
+- **Five UI themes.** Lumen, iOS, OpenAI, Claude and Notion, each with light, dark and system themes; the choice is saved on the current device.
 - **MCP workflow.** AI assistants can create and manage series, import local media or Bilibili links, track progress and export Markdown through MCP tools.
-- **Local first.** Videos, transcripts, summaries, notes and the search index stay in local folders. Nothing is uploaded anywhere except the requests sent to the model provider you configure (bring your own API key; OpenAI-compatible APIs and Ollama are supported).
-- **Easy start on Windows.** Once the bundles are published, CPU and GPU builds can be unzipped and started with `start.bat`.
-
----
+- **Local first.** Videos, transcripts, summaries, notes and the search index stay in local folders. Nothing is uploaded anywhere except the requests sent to the model provider you configure.
 
 ## Quick start
 
-> The Windows CPU/GPU bundles are not published on this repository yet (GitHub Releases is currently empty). Until they are, install from source below.
+> The Windows CPU/GPU bundles are not published on this repository yet (GitHub Releases is currently empty). Please install from source below.
 
 ### From source
 
-All three setups create a Conda environment named `vsummary`. Pick the one that matches your machine. Full details, including model downloads and configuration, are in [docs/installation.md](docs/installation.md) (Chinese).
+All setups create a Conda environment named `vsummary`. Full details, including model downloads and configuration, are in [docs/installation.md](docs/installation.md) (Chinese).
 
 **Windows + NVIDIA GPU**
 
@@ -123,6 +80,10 @@ cd src/frontend && npm ci && npm run build && cd ../..
 
 Once the bundles are published, download the CPU or GPU build from [GitHub Releases](https://github.com/Henrykeep/Fluex/releases), unzip it and run `start.bat`. MySQL, the browser extension and the Douyin parser are included. Then open the web UI and configure your model provider in the settings page.
 
+### Cloud ASR (optional)
+
+If you do not want to download a local speech model, switch ASR to Deepgram (default `nova-3`) or Alibaba Cloud Bailian (`paraformer-v2`) in the settings page or `config/settings.toml`, and fill in the corresponding API key. See [Using cloud ASR](docs/installation.md#不想配置本地-asr) for details (Chinese).
+
 ### MySQL for source installs
 
 The source version needs a MySQL 8.4 runtime, but not a system service. `start.bat` looks for it in `VSUMMARY_MYSQL_HOME`, then `PATH`, then `%ProgramFiles%\MySQL`, and runs its own private instance on the loopback address. If auto-detection fails:
@@ -148,20 +109,17 @@ In the Windows bundle the extension is in `extensions/bilibili-sidepanel`. Start
 
 ## Data locations
 
-- `%LOCALAPPDATA%\VSummary\blobs/`: videos and binary artifacts for the current version. Set `VSUMMARY_DATA` to use a different data root.
-- `videos/`, `workspace/`: raw videos and outputs from older versions. Import them via Settings → App updates → Legacy data migration.
+- `%LOCALAPPDATA%\VSummary\blobs/`: videos and binary artifacts. Set `VSUMMARY_DATA` to use a different data root.
 - `data/models/`: local model files.
 
 ## FAQ
 
 See [docs/questions.md](docs/questions.md) (Chinese).
 
-## Star history
+## Feedback
 
-<a href="https://star-history.com/#Henrykeep/Fluex&Date">
-  <img src="https://api.star-history.com/svg?repos=Henrykeep/Fluex&type=Date" width="600" alt="Fluex star history" />
-</a>
+Questions and feedback are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues).
 
-## Community
+## License
 
-Questions and feedback are welcome in [GitHub Issues](https://github.com/Henrykeep/Fluex/issues). There is also a Chinese-language QQ group: https://qm.qq.com/q/nxKBApDVF
+Apache License 2.0. See [LICENSE](LICENSE).
