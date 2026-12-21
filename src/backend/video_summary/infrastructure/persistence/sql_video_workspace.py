@@ -513,6 +513,20 @@ class SqlVideoWorkspace:
             ),
         )
 
+    def get_video_chapter_titles(self, series_id: str, video_id: str) -> list[str]:
+        """Read chapter titles from the summary payload without loading transcript segments."""
+        with self._sessions() as session:
+            row = session.execute(text("""SELECT v.content_version,su.payload FROM summaries su JOIN videos v ON v.id=su.video_id
+                JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+        if row is None:
+            return []
+        observe_video_version(video_id, row["content_version"])
+        chapters = _json_object(row["payload"]).get("chapters", [])
+        if not isinstance(chapters, list):
+            return []
+        return [str(chapter.get("title", "")).strip() for chapter in chapters
+            if isinstance(chapter, dict) and str(chapter.get("title", "")).strip()]
+
     def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
         with self._sessions() as session:
             header = session.execute(text("""SELECT v.title,v.content_version,t.duration_ms FROM transcripts t JOIN videos v ON v.id=t.video_id

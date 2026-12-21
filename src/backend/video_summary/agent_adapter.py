@@ -29,16 +29,7 @@ class WorkspaceAgentContextLoader:
         # Context inspection needs metadata, not a materialized playback file.
         video = next((item for item in series.videos if item.id == video_id), None)
         tools = self._workspace.get_video_workspace_tools(series.id, video_id)
-        summary = self._workspace.get_video_summary(series.id, video_id)
-        chapter_titles = []
-        if summary is not None:
-            raw_chapters = summary.summary.get("chapters", [])
-            if isinstance(raw_chapters, list):
-                chapter_titles = [
-                    str(chapter.get("title", "")).strip()
-                    for chapter in raw_chapters
-                    if isinstance(chapter, dict) and str(chapter.get("title", "")).strip()
-                ]
+        chapter_titles = self._workspace.get_video_chapter_titles(series.id, video_id)
         return AgentContext(
             session_id=session_id,
             workspace_title=workspace_view.title,

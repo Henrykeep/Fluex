@@ -59,6 +59,9 @@ class VideoLibraryReader(Protocol):
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         """取视频的结构化总结制品；未生成则返回 `None`。"""
 
+    def get_video_chapter_titles(self, series_id: str, video_id: str) -> list[str]:
+        """只读取总结里的章节标题；未生成或没有章节时返回空列表。"""
+
     def get_series_catalog(self, series_id: str) -> dict[str, object] | None:
         """取系列目录索引，供 Agent 在 series scope 下做概览检索。"""
 
