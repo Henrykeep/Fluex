@@ -220,7 +220,7 @@ def build_prepare_series_context_node(
     def prepare_series_context(state: AgentGraphState) -> AgentGraphState:
         series_id = str(state.get("series_id", "")).strip()
         if workspace is not None:
-            series = next((item for item in workspace.list_series() if item.id == series_id), None)
+            series = workspace.get_series(series_id)
             if series is None or not series.videos:
                 raise ValueError("此系列没有视频")
         catalog = _load_series_catalog(workspace=workspace, series_id=series_id)
@@ -648,7 +648,7 @@ def _build_full_series_context_items(*, workspace, state: AgentGraphState, serie
     """
     if workspace is None or not series_id:
         return []
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return []
 
@@ -684,7 +684,7 @@ def _resolve_series_title(*, workspace, series_id: str) -> str:
     """查询系列的标题字符串；找不到时返回空串。"""
     if workspace is None or not series_id:
         return ""
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return ""
     return series.title

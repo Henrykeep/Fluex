@@ -1378,6 +1378,9 @@ class FakeSeriesContextWorkspace:
     def list_series(self):
         return [self._series]
 
+    def get_series(self, series_id: str):
+        return self._series if self._series.id == series_id else None
+
     def get_series_catalog(self, series_id: str):
         del series_id
         return None
@@ -1412,6 +1415,9 @@ class EmptySeriesContextWorkspace:
 
     def list_series(self):
         return [self._series]
+
+    def get_series(self, series_id: str):
+        return self._series if self._series.id == series_id else None
 
     def get_series_catalog(self, series_id: str):
         del series_id
@@ -1611,6 +1617,9 @@ class FakeCatalogWorkspace:
                 ],
             )
         ]
+
+    def get_series(self, series_id: str):
+        return next((series for series in self.list_series() if series.id == series_id), None)
 
     def get_video_summary(self, series_id: str, video_id: str):
         del series_id, video_id

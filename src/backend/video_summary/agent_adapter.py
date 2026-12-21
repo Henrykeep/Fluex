@@ -13,7 +13,7 @@ class WorkspaceAgentContextLoader:
         scope_type, series_id, video_id = _parse_session_id(session_id)
         workspace_view = self._workspace.get_workspace()
 
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
 

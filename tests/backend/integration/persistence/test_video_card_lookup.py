@@ -1,4 +1,4 @@
-"""Single-video card lookup used by video-scoped API endpoints."""
+"""Single-series and single-video card lookups used by agent and API paths."""
 
 from __future__ import annotations
 
@@ -74,3 +74,38 @@ def test_get_video_card_returns_none_for_a_missing_video(stored_video):
 
     assert workspace.get_video_card(series_id, "missing-video") is None
     assert workspace.get_video_card("missing-series", "missing-video") is None
+
+
+def test_get_series_matches_the_listed_series(stored_video):
+    workspace, series_id, _video_id = stored_video
+    listed = next(series for series in workspace.list_series() if series.id == series_id)
+
+    assert workspace.get_series(series_id) == listed
+    assert workspace.get_series("missing-series") is None
+
+
+def test_get_series_matches_the_listed_series_with_a_cover(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    _add_artifact(mysql_sessions, workspace, series_id=series_id, video_id=video_id, kind="cover",
+                  filename="cover.jpg", sha256="g" * 64)
+    listed = next(series for series in workspace.list_series() if series.id == series_id)
+
+    card = workspace.get_series(series_id)
+
+    assert card == listed
+    assert card.videos[0].cover_url.endswith("?v=" + "g" * 12)
+
+
+def test_get_series_matches_the_listed_series_for_a_linked_series(stored_video):
+    workspace = stored_video[0]
+    series_id = workspace.save_linked_series(LinkedSeries(
+        series_id=new_ulid(), title="Linked", cover_url="", source_url="https://example/series",
+        videos=[LinkedVideo(source_id="BV1series", item_index=1, title="Episode",
+                            cover_url="", duration_seconds=90, source_url="https://example/video")],
+    )).series_id
+    listed = next(series for series in workspace.list_series() if series.id == series_id)
+
+    card = workspace.get_series(series_id)
+
+    assert card == listed
+    assert card.is_linked is True

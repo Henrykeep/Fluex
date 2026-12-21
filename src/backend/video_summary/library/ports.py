@@ -50,6 +50,9 @@ class VideoLibraryReader(Protocol):
     def list_series(self) -> list[LibrarySeriesDTO]:
         """列出工作区下所有系列（含空系列），按业务顺序排列。"""
 
+    def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
+        """取单个已发布系列及其视频卡片；不存在则返回 `None`。"""
+
     def get_video_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """取视频的源文件与输出目录信息；不存在时返回 `None`。"""
 
