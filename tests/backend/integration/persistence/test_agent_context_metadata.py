@@ -21,10 +21,11 @@ def test_agent_context_uses_sql_metadata_without_materializing_media(stored_vide
     assert context.video_title == video.title
     assert context.series_title == "Context series"
     assert context.preview.available
+    assert context.chapter_titles == []
     materialize.assert_not_called()
 
 
-def test_agent_context_reads_chapter_titles_from_the_summary_payload(stored_video, mysql_sessions):
+def test_agent_context_reads_chapter_titles_from_the_summary_payload(stored_video, mysql_sessions, monkeypatch):
     workspace, series_id, video_id = stored_video
     with mysql_sessions.begin() as session:
         session.add(Summary(
@@ -32,7 +33,23 @@ def test_agent_context_reads_chapter_titles_from_the_summary_payload(stored_vide
             payload={"chapters": [{"title": " Intro "}, {"title": ""}, {"title": 123}, "not-a-chapter"]},
             content_format_version=1,
         ))
+    summary_reader = Mock()
+    monkeypatch.setattr(workspace, "get_video_summary", summary_reader)
 
     context = WorkspaceAgentContextLoader(workspace).load(f"video|{series_id}|{video_id}::conversation")
 
+    summary_reader.assert_not_called()
     assert context.chapter_titles == ["Intro", "123"]
+
+
+def test_agent_context_reports_no_chapters_for_a_non_list_payload(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    with mysql_sessions.begin() as session:
+        session.add(Summary(
+            video_id=video_id, content_version=1, title="Video", markdown="# Video",
+            payload={"chapters": "not-a-list"}, content_format_version=1,
+        ))
+
+    context = WorkspaceAgentContextLoader(workspace).load(f"video|{series_id}|{video_id}::conversation")
+
+    assert context.chapter_titles == []
