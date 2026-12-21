@@ -75,6 +75,7 @@ class LazyAgentRuntimeProvider:
         self._cached_context_budget_service: AgentContextBudgetService | None = None
         self._cached_retrieval_service: SeriesRetrievalService | None = None
         self._cached_index_health: tuple[tuple, float, dict] | None = None
+        self._index_health_epoch = 0
 
     def get_agent_graph_service(self) -> AgentGraphService:
         with self._lock:
@@ -165,6 +166,7 @@ class LazyAgentRuntimeProvider:
 
     def invalidate_workspace_indexes(self) -> None:
         with self._lock:
+            self._index_health_epoch += 1
             self._cached_index_health = None
             if self._cached_retrieval_service is not None:
                 self._cached_retrieval_service.invalidate()
@@ -175,6 +177,10 @@ class LazyAgentRuntimeProvider:
         cache_key = (series_id, plan.revision, plan.completed_revision, plan.generation)
         now = time.monotonic()
         with self._lock:
+            # Capture the epoch with the cache probe: an invalidation that lands
+            # while the (slow) inspection runs must not be overwritten by the
+            # pre-invalidation snapshot when it finishes.
+            epoch = self._index_health_epoch
             cached = self._cached_index_health
             if cached is not None and cached[0] == cache_key and now - cached[1] < INDEX_HEALTH_CACHE_TTL_SECONDS:
                 return _copy_index_health(cached[2])
@@ -183,7 +189,8 @@ class LazyAgentRuntimeProvider:
             embedding_profile=build_embedding_profile(settings))
         if health.get("index_state") != "failed":
             with self._lock:
-                self._cached_index_health = (cache_key, time.monotonic(), health)
+                if self._index_health_epoch == epoch:
+                    self._cached_index_health = (cache_key, time.monotonic(), health)
         return _copy_index_health(health)
 
     def refresh_workspace_indexes(self, target_dir: Path | None = None, *, source_dir: Path | None = None,

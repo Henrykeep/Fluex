@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import Mock
 
 from backend.api.adapters import agent_runtime_provider as provider_module
@@ -92,6 +93,38 @@ def test_invalidation_forces_recompute(tmp_path, monkeypatch):
 
     provider.inspect_workspace_indexes(plan, series_id="series-a")
     provider.invalidate_workspace_indexes()
+    provider.inspect_workspace_indexes(plan, series_id="series-a")
+
+    assert len(calls) == 2
+
+
+def test_invalidation_during_an_in_flight_inspection_discards_the_result(tmp_path, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_health(kwargs):
+        if not started.is_set():
+            started.set()
+            assert release.wait(timeout=5)
+        return {"index_state": "ready", "video_states": {}, "series_id": kwargs["series_id"]}
+
+    calls = _install_fake_health(monkeypatch, health=blocking_health)
+    provider = _provider(tmp_path)
+    plan = _plan()
+    result = {}
+
+    def inspect():
+        result["health"] = provider.inspect_workspace_indexes(plan, series_id="series-a")
+
+    thread = threading.Thread(target=inspect)
+    thread.start()
+    assert started.wait(timeout=5)
+    provider.invalidate_workspace_indexes()
+    release.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert result["health"]["index_state"] == "ready"
+
     provider.inspect_workspace_indexes(plan, series_id="series-a")
 
     assert len(calls) == 2
