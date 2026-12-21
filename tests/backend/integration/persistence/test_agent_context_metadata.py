@@ -2,6 +2,9 @@
 
 from unittest.mock import Mock
 
+import pytest
+from sqlalchemy import text
+
 from backend.video_summary.agent_adapter import WorkspaceAgentContextLoader
 from backend.video_summary.infrastructure.persistence.models import Summary
 
@@ -43,6 +46,20 @@ def test_agent_context_reads_chapter_titles_from_the_summary_payload(stored_vide
     summary_reader.assert_not_called()
     series_reader.assert_not_called()
     assert context.chapter_titles == ["Intro", "123"]
+
+
+def test_agent_context_rejects_unpublished_and_deleted_series(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+
+    with mysql_sessions.begin() as session:
+        session.execute(text("UPDATE series SET import_published=0 WHERE id=:series"), {"series": series_id})
+    with pytest.raises(RuntimeError):
+        WorkspaceAgentContextLoader(workspace).load(f"video|{series_id}|{video_id}::conversation")
+
+    with mysql_sessions.begin() as session:
+        session.execute(text("UPDATE series SET import_published=1,deleted_at=NOW() WHERE id=:series"), {"series": series_id})
+    with pytest.raises(RuntimeError):
+        WorkspaceAgentContextLoader(workspace).load(f"video|{series_id}|{video_id}::conversation")
 
 
 def test_agent_context_reports_no_chapters_for_a_non_list_payload(stored_video, mysql_sessions):

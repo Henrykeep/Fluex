@@ -33,7 +33,9 @@ class _VideoScopeWorkspace(_SingleSeriesWorkspace):
         return ["Intro", "Deep dive"]
 
     def get_video_title(self, series_id, video_id):
-        return "Video 1" if (series_id, video_id) == ("series-1", "video-1") else None
+        if (series_id, video_id) == ("series-1", "video-1"):
+            return "Video 1"
+        return "" if video_id == "empty-title-video" else None
 
     def get_video_summary(self, series_id, video_id):
         raise AssertionError("chapter titles must not hydrate the transcript segments")
@@ -58,3 +60,10 @@ def test_video_context_falls_back_to_the_video_id_when_the_title_is_missing():
 
     assert context.video_id == "missing-video"
     assert context.video_title == "missing-video"
+
+
+def test_video_context_keeps_an_empty_title_instead_of_the_id():
+    context = WorkspaceAgentContextLoader(_VideoScopeWorkspace()).load("video|series-1|empty-title-video::conversation")
+
+    assert context.video_id == "empty-title-video"
+    assert context.video_title == ""
