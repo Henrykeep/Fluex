@@ -34,11 +34,14 @@ def test_agent_context_reads_chapter_titles_from_the_summary_payload(stored_vide
             content_format_version=1,
         ))
     summary_reader = Mock()
+    series_reader = Mock()
     monkeypatch.setattr(workspace, "get_video_summary", summary_reader)
+    monkeypatch.setattr(workspace, "get_series", series_reader)
 
     context = WorkspaceAgentContextLoader(workspace).load(f"video|{series_id}|{video_id}::conversation")
 
     summary_reader.assert_not_called()
+    series_reader.assert_not_called()
     assert context.chapter_titles == ["Intro", "123"]
 
 

@@ -255,6 +255,12 @@ class SqlVideoWorkspace:
             kind=("playground" if series["source_kind"] == "playground" else "bilibili_inbox" if series["source_kind"] == BILIBILI_INBOX_SOURCE_KIND else "standard"),
         )
 
+    def get_series_title(self, series_id: str) -> str | None:
+        """Read only the published series title, without loading its videos."""
+        with self._sessions() as session:
+            return session.execute(text("SELECT title FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL AND import_published=1"),
+                {"series": series_id, "workspace": self._workspace_id}).scalar()
+
     def get_video_title(self, series_id: str, video_id: str) -> str | None:
         """Read owned video identity without opening or materializing its original media."""
         with self._sessions() as session:

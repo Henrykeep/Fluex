@@ -13,8 +13,8 @@ class WorkspaceAgentContextLoader:
         scope_type, series_id, video_id = _parse_session_id(session_id)
         workspace_view = self._workspace.get_workspace()
 
-        series = self._workspace.get_series(series_id)
-        if series is None:
+        series_title = self._workspace.get_series_title(series_id)
+        if series_title is None:
             raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
 
         if scope_type == "series" or not video_id:
@@ -22,22 +22,22 @@ class WorkspaceAgentContextLoader:
                 session_id=session_id,
                 workspace_title=workspace_view.title,
                 scope_type="series",
-                series_id=series.id,
-                series_title=series.title,
+                series_id=series_id,
+                series_title=series_title,
             )
 
         # Context inspection needs metadata, not a materialized playback file.
-        video = next((item for item in series.videos if item.id == video_id), None)
-        tools = self._workspace.get_video_workspace_tools(series.id, video_id)
-        chapter_titles = self._workspace.get_video_chapter_titles(series.id, video_id)
+        tools = self._workspace.get_video_workspace_tools(series_id, video_id)
+        chapter_titles = self._workspace.get_video_chapter_titles(series_id, video_id)
+        video_title = self._workspace.get_video_title(series_id, video_id)
         return AgentContext(
             session_id=session_id,
             workspace_title=workspace_view.title,
             scope_type="video",
-            series_id=series.id,
-            series_title=series.title,
-            video_id=video.id if video is not None else video_id,
-            video_title=video.title if video is not None else video_id,
+            series_id=series_id,
+            series_title=series_title,
+            video_id=video_id,
+            video_title=video_id if video_title is None else video_title,
             overview=_map_tool_availability(None if tools is None else tools.overview),
             mindmap=_map_tool_availability(None if tools is None else tools.mindmap),
             knowledge_cards=_map_tool_availability(None if tools is None else tools.knowledge_cards),

@@ -53,8 +53,14 @@ class VideoLibraryReader(Protocol):
     def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
         """取单个已发布系列及其视频卡片；不存在则返回 `None`。"""
 
+    def get_series_title(self, series_id: str) -> str | None:
+        """只取已发布系列的标题；不存在时返回 `None`。"""
+
     def get_video_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """取视频的源文件与输出目录信息；不存在时返回 `None`。"""
+
+    def get_video_title(self, series_id: str, video_id: str) -> str | None:
+        """只取视频标题；不存在时返回 `None`。"""
 
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         """取视频的结构化总结制品；未生成则返回 `None`。"""
