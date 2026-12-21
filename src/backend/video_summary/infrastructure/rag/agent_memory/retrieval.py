@@ -872,7 +872,7 @@ def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMa
     """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。"""
     signatures: SeriesSignatureMap = {}
     for series in workspace.list_series():
-        signatures[series.id] = _build_series_signature(workspace, series.id)
+        signatures[series.id] = _series_signature(workspace, series)
     return signatures
 
 
@@ -884,6 +884,11 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
     series = workspace.get_series(series_id)
     if series is None:
         return ()
+    return _series_signature(workspace, series)
+
+
+def _series_signature(workspace: VideoLibraryReader, series) -> SeriesSignature:
+    """用已加载的 series 生成签名，供全量与单系列路径复用。"""
     return tuple(sorted(_build_video_signature(workspace, series, video) for video in series.videos))
 
 
@@ -935,7 +940,7 @@ def _build_documents(workspace: VideoLibraryReader) -> list[RetrievalDocument]:
     """遍历工作区所有系列，把每条视频的制品汇总成待索引文档列表（用于全量重建）。"""
     documents: list[RetrievalDocument] = []
     for series in workspace.list_series():
-        documents.extend(_build_documents_for_series(workspace, series_id=series.id))
+        documents.extend(_documents_for_series(workspace, series))
     return documents
 
 
@@ -948,6 +953,11 @@ def _build_documents_for_series(
     series = workspace.get_series(series_id)
     if series is None:
         return []
+    return _documents_for_series(workspace, series)
+
+
+def _documents_for_series(workspace: VideoLibraryReader, series) -> list[RetrievalDocument]:
+    """用已加载的 series 构建检索文档，供全量与单系列路径复用。"""
     documents: list[RetrievalDocument] = []
     for video in series.videos:
         documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id))

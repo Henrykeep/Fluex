@@ -3,8 +3,10 @@ from unittest.mock import patch
 
 from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
     MetaStateReader,
+    _build_documents,
     _build_documents_for_series,
     _build_series_signature,
+    _build_series_signatures,
 )
 
 
@@ -21,6 +23,19 @@ class _SingleSeriesWorkspace:
 
     def list_series(self):
         raise AssertionError("single-series reads must not scan the workspace")
+
+
+class _BatchWorkspace:
+    """Answers `list_series`; per-series re-fetches during a batch pass fail the test."""
+
+    def __init__(self, series):
+        self._series = list(series)
+
+    def list_series(self):
+        return list(self._series)
+
+    def get_series(self, series_id):
+        raise AssertionError("batch builders must reuse the listed series")
 
 
 def _series():
@@ -81,3 +96,25 @@ def test_series_documents_read_the_requested_series_directly():
         assert build.call_count == 2
 
     assert _build_documents_for_series(workspace, series_id="missing") == []
+
+
+def test_series_signatures_reuse_the_listed_series():
+    workspace = _BatchWorkspace([_series()])
+
+    with patch(
+        "backend.video_summary.infrastructure.rag.agent_memory.retrieval._build_video_signature",
+        side_effect=lambda _workspace, series, video: f"{series.id}:{video.id}",
+    ):
+        assert _build_series_signatures(workspace) == {
+            "series-1": ("series-1:video-a", "series-1:video-b"),
+        }
+
+
+def test_workspace_documents_reuse_the_listed_series():
+    workspace = _BatchWorkspace([_series()])
+
+    with patch(
+        "backend.video_summary.infrastructure.rag.agent_memory.retrieval._build_documents_for_video",
+        side_effect=lambda _workspace, *, series_id, video_id: [f"{series_id}:{video_id}"],
+    ):
+        assert _build_documents(workspace) == ["series-1:video-a", "series-1:video-b"]
