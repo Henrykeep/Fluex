@@ -119,9 +119,47 @@ def test_tools_report_audio_only_courseware(stored_video, mysql_sessions):
     assert (tools.courseware.available, tools.courseware.status) == (False, "audio_only")
 
 
+def test_tools_ignore_a_non_ready_ai_summary(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    with mysql_sessions.begin() as session:
+        session.execute(text("""INSERT INTO ai_summaries (video_id,title,content,citations,status,created_at,updated_at)
+            VALUES (:video,'AI','content',CAST('[]' AS JSON),'failed',NOW(),NOW())"""), {"video": video_id})
+
+    tools = workspace.get_video_workspace_tools(series_id, video_id)
+
+    assert (tools.ai_summary.generated, tools.ai_summary.status) == (False, "pending")
+
+
+def test_tools_ignore_agent_and_deleted_notes(stored_video):
+    workspace, series_id, video_id = stored_video
+    workspace.create_video_note(series_id, video_id, title="Agent", content="content", source="agent")
+    manual = workspace.create_video_note(series_id, video_id, title="Manual", content="content", source="manual")
+    assert workspace.delete_video_note(series_id, video_id, manual.id) is True
+
+    tools = workspace.get_video_workspace_tools(series_id, video_id)
+
+    assert (tools.notes.generated, tools.notes.status) == (False, "ready")
+
+
+def test_tools_ignore_a_non_ready_media_object(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    with mysql_sessions.begin() as session:
+        session.execute(text("DELETE FROM external_media_references WHERE video_id=:video"), {"video": video_id})
+        session.add(MediaObject(
+            id=new_ulid(), video_id=video_id, blob_key=f"tests/{video_id}/source.mp3",
+            media_type="audio/mpeg", byte_size=1, sha256="p" * 64, state="pending",
+        ))
+
+    tools = workspace.get_video_workspace_tools(series_id, video_id)
+
+    assert (tools.preview.available, tools.preview.status) == (False, "unavailable")
+    assert (tools.courseware.available, tools.courseware.status) == (False, "blocked")
+
+
 def test_tools_do_not_hydrate_every_artifact(stored_video):
     workspace, series_id, video_id = stored_video
     hydrators = (
+        "get_video_title", "has_source_media", "is_audio_only_media",
         "get_video_summary", "get_video_transcript", "get_video_knowledge_cards",
         "get_video_mindmap", "get_video_ai_summary", "get_video_study_plan",
         "get_video_courseware", "get_video_notes",
