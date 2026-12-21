@@ -96,6 +96,18 @@ def test_get_series_matches_the_listed_series_with_a_cover(stored_video, mysql_s
     assert card.videos[0].cover_url.endswith("?v=" + "g" * 12)
 
 
+def test_get_series_matches_the_listed_series_with_a_chapter_screenshot(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    _add_artifact(mysql_sessions, workspace, series_id=series_id, video_id=video_id, kind="screenshot",
+                  filename="chapter-01.jpg", sha256="q" * 64)
+    listed = next(series for series in workspace.list_series() if series.id == series_id)
+
+    card = workspace.get_series(series_id)
+
+    assert card == listed
+    assert card.videos[0].cover_url.endswith("?v=" + "q" * 12)
+
+
 def test_get_series_matches_the_listed_series_for_a_linked_series(stored_video):
     workspace = stored_video[0]
     series_id = workspace.save_linked_series(LinkedSeries(

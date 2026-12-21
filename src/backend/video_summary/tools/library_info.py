@@ -63,7 +63,7 @@ GET_VIDEO_TRANSCRIPT_TOOL = ToolDefinition(
 def create_list_series_videos_handler(workspace: VideoLibraryReader):
     def execute_list_series_videos(call: ListSeriesVideosCall, context: AgentContext) -> ToolExecutionResult:
         resolved_series_id = _resolve_series_id(call.series_id, context)
-        series = next((item for item in workspace.list_series() if item.id == resolved_series_id), None)
+        series = workspace.get_series(resolved_series_id)
         if series is None:
             return ToolExecutionResult(
                 tool_name=ToolName.LIST_SERIES_VIDEOS,

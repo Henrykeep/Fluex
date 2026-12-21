@@ -716,7 +716,7 @@ class MetaStateReader:
                 "notes": _serialize_tool_state(tools.notes),
                 "preview": _serialize_tool_state(tools.preview),
             }
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             return {
                 "scope_type": scope_type,
@@ -881,7 +881,7 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
 
     系列不存在时返回空元组，便于"系列已被删除"这种边界情况。
     """
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return ()
     return tuple(sorted(_build_video_signature(workspace, series, video) for video in series.videos))
@@ -945,7 +945,7 @@ def _build_documents_for_series(
     series_id: str,
 ) -> list[RetrievalDocument]:
     """为单个系列下的所有视频构建检索文档；系列不存在时返回空列表。"""
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return []
     documents: list[RetrievalDocument] = []

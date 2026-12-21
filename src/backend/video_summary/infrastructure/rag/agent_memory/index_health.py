@@ -27,7 +27,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
     indexed_video_ids = set()
     series = None
     if series_id:
-        series = next((item for item in workspace.list_series() if item.id == series_id), None)
+        series = workspace.get_series(series_id)
         if series is None:
             raise LookupError("series not found")
     try:

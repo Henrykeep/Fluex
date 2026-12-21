@@ -17,7 +17,7 @@ PROFILE = {"provider": "fastembed", "model": "test", "endpoint": "", "dimensions
 def published(tmp_path):
     videos = [SimpleNamespace(id=key, processed=True, has_transcript=True) for key in ("a", "b")]
     workspace = Mock(cache_root=tmp_path)
-    workspace.list_series.return_value = [SimpleNamespace(id="series", videos=videos)]
+    workspace.get_series.return_value = SimpleNamespace(id="series", videos=videos)
     index_dir = tmp_path / "rag-index" / "generation"
     index_dir.mkdir(parents=True)
     table = lancedb.connect(str(index_dir)).create_table(INDEX_TABLE_NAME, data=[
