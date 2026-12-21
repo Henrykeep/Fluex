@@ -69,6 +69,28 @@ def _stable_lock_name(identifier: str) -> str:
     return hashlib.sha256(identifier.encode("utf-8")).hexdigest()
 
 
+def _library_video_card(video: Any, source: LinkedVideo | None, cover_sha: str | None) -> LibraryVideoCardDTO:
+    """Build one card from the row projection shared by ``list_series`` and ``get_video_card``."""
+    linked = video["source_kind"] not in {"video", "audio", "local"} and video["blob_key"] is None and video["external_path"] is None and video["content_version"] == 0 and video["transcript_video_id"] is None
+    missing_external = video["external_path"] is not None and not Path(video["external_path"]).is_file()
+    source_type = ("audio" if Path(video["external_path"]).suffix.lower() in AUDIO_SUFFIXES else "video") if video["external_path"] is not None else ("video" if linked or source is not None else video["source_kind"])
+    return LibraryVideoCardDTO(
+        id=video["id"], title=video["title"], source_name=Path(video["external_path"] or video["blob_key"] or "media").name,
+        processed=video["summary_video_id"] is not None, status="source_missing" if missing_external else ("ready" if video["content_version"] > 0 else ("linked" if linked else "pending")),
+        has_transcript=video["transcript_video_id"] is not None, source_type=source_type,
+        is_linked=linked,
+        source_id=source.source_id if source is not None else video["external_source_id"] or "",
+        item_index=source.item_index if source is not None else 0,
+        source_url=source.source_url if source is not None else "",
+        provider=source.provider if source is not None else video["source_kind"] if linked else "",
+        cover_url=(f"/api/videos/{quote(video['series_id'], safe='')}/{quote(video['id'], safe='')}/cover?v={cover_sha[:12]}"
+                   if cover_sha else ""),
+        duration_seconds=(video["duration_ms"] / 1000 if video["duration_ms"] else
+                          float(source.duration_seconds) if source is not None and source.duration_seconds else None),
+        updated_at=video["updated_at"].isoformat() if video["updated_at"] is not None else "",
+    )
+
+
 class SqlVideoWorkspace:
     """SQL 权威库的读取面；不读取旧 ``workspace`` 目录。"""
 
@@ -154,24 +176,10 @@ class SqlVideoWorkspace:
                 linked_videos[(row["id"], source.video_id)] = source
         for video in videos:
             source = linked_videos.get((video["series_id"], video["external_source_id"]))
-            linked = video["source_kind"] not in {"video", "audio", "local"} and video["blob_key"] is None and video["external_path"] is None and video["content_version"] == 0 and video["transcript_video_id"] is None
-            missing_external = video["external_path"] is not None and not Path(video["external_path"]).is_file()
-            source_type = ("audio" if Path(video["external_path"]).suffix.lower() in AUDIO_SUFFIXES else "video") if video["external_path"] is not None else ("video" if linked or source is not None else video["source_kind"])
-            by_series.setdefault(video["series_id"], []).append(LibraryVideoCardDTO(
-                id=video["id"], title=video["title"], source_name=Path(video["external_path"] or video["blob_key"] or "media").name,
-                processed=video["summary_video_id"] is not None, status="source_missing" if missing_external else ("ready" if video["content_version"] > 0 else ("linked" if linked else "pending")),
-                has_transcript=video["transcript_video_id"] is not None, source_type=source_type,
-                is_linked=linked,
-                source_id=source.source_id if source is not None else video["external_source_id"] or "",
-                item_index=source.item_index if source is not None else 0,
-                source_url=source.source_url if source is not None else "",
-                provider=source.provider if source is not None else video["source_kind"] if linked else "",
-                cover_url=(f"/api/videos/{quote(video['series_id'], safe='')}/{quote(video['id'], safe='')}/cover?v={covers[video['id']][1][:12]}"
-                           if video["id"] in covers else ""),
-                duration_seconds=(video["duration_ms"] / 1000 if video["duration_ms"] else
-                                  float(source.duration_seconds) if source is not None and source.duration_seconds else None),
-                updated_at=video["updated_at"].isoformat() if video["updated_at"] is not None else "",
-            ))
+            cover = covers.get(video["id"])
+            by_series.setdefault(video["series_id"], []).append(
+                _library_video_card(video, source, cover[1] if cover is not None else None)
+            )
         return [
             LibrarySeriesDTO(
                 id=row["id"],
@@ -184,6 +192,31 @@ class SqlVideoWorkspace:
             )
             for row in series
         ]
+
+    def get_video_card(self, series_id: str, video_id: str) -> LibraryVideoCardDTO | None:
+        """Read one visible video as its library card without scanning every series."""
+        with self._sessions() as session:
+            video = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,l.payload AS linked_payload
+                FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
+                LEFT JOIN external_media_references e ON e.video_id=v.id
+                LEFT JOIN transcripts t ON t.video_id=v.id
+                LEFT JOIN summaries su ON su.video_id=v.id
+                LEFT JOIN linked_series_metadata l ON l.series_id=s.id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL
+                LIMIT 1"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+            if video is None:
+                return None
+            cover_sha = None
+            for row in session.execute(text("""SELECT a.kind,a.sha256 FROM artifacts a
+                WHERE a.workspace_id=:workspace AND a.video_id=:video
+                AND (a.kind='cover' OR (a.kind='screenshot' AND a.blob_key LIKE :first))
+                ORDER BY a.created_at"""), {"workspace": self._workspace_id, "video": video_id,
+                "first": "%/chapter-01.jpg"}).mappings():
+                if row["kind"] == "cover" or cover_sha is None:
+                    cover_sha = row["sha256"]
+        source = _linked_video_sources(video["linked_payload"]).get(video["external_source_id"])
+        return _library_video_card(video, source, cover_sha)
 
     def get_video_title(self, series_id: str, video_id: str) -> str | None:
         """Read owned video identity without opening or materializing its original media."""

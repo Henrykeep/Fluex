@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import replace
-from tests._api_fixtures import make_api_container, make_workspace_services, replace_test_services
+from tests._api_fixtures import make_api_container, make_workspace_services, mock_service, replace_test_services
 from unittest.mock import create_autospec
 
 from fastapi.testclient import TestClient
@@ -19,6 +19,7 @@ from backend.video_summary.library.models import (
     VideoSourceDTO,
     WorkspaceDTO,
 )
+from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
 from backend.video_summary.library.ports import VideoLibraryReader
 from backend.video_summary.library.usecases import GetVideoSource, ListVideoLibrary
 from tests._job_fixtures import job_snapshot
@@ -194,8 +195,14 @@ def _build_container():
     )
     reader.get_workspace.return_value = library.workspace
     reader.list_series.return_value = library.series
+    cards = {video.id: video for video in library.series[0].videos}
+    linked_workspace = mock_service(SqlVideoWorkspace)
+    linked_workspace.get_video_card.side_effect = (
+        lambda series_id, video_id: cards.get(video_id) if series_id == "series-1" else None
+    )
     return make_api_container(services=make_workspace_services(
         list_video_library=ListVideoLibrary(reader), get_video_source=GetVideoSource(reader),
+        linked_series_workspace=linked_workspace,
     ))
 
 

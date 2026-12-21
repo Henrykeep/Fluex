@@ -52,12 +52,13 @@ def _transcript() -> VideoTranscriptDTO:
 def _build_container(transcript: VideoTranscriptDTO | None):
     source = VideoSourceDTO(series_id="series-1", video_id="video-1", title="第一讲", source_name="video.mp4",
                             source_path=Path("video.mp4"), output_dir=Path("transcript"), processed=True)
+    card = LibraryVideoCardDTO('video-1',source.title,'video.mp4',True,'ready')
     return make_api_container(services=make_workspace_services(
         get_video_source=mock_service(GetVideoSource, run=source),
         get_video_transcript=mock_service(GetVideoTranscript, run=transcript),
-        linked_series_workspace=mock_service(SqlVideoWorkspace, get_video_title=source.title),
+        linked_series_workspace=mock_service(SqlVideoWorkspace, get_video_title=source.title, get_video_card=card),
         list_video_library=mock_service(ListVideoLibrary, run=VideoLibraryDTO(WorkspaceDTO('workspace-1','Test'),
-            [LibrarySeriesDTO('series-1',source.title,[LibraryVideoCardDTO('video-1',source.title,'video.mp4',True,'ready')])])),
+            [LibrarySeriesDTO('series-1',source.title,[card])])),
     ))
 
 

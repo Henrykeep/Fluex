@@ -1823,9 +1823,7 @@ def _ensure_video_exists(container, series_id: str, video_id: str):
     Raises:
         HTTPException(404): 视频不存在。
     """
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    video = next((item for item in series.videos if item.id == video_id), None) if series is not None else None
+    video = container.linked_series_workspace.get_video_card(series_id, video_id)
     if video is None:
         raise HTTPException(status_code=404, detail=f"未找到该视频，可能尚未下载：{series_id}/{video_id}")
     return video

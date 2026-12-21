@@ -38,6 +38,28 @@ class MindmapExportApiTests(unittest.TestCase):
         self.assertIn("attachment", response.headers["content-disposition"])
         self.assertIn("子节点1", response.text)
 
+    def test_export_checks_only_the_requested_video(self) -> None:
+        library_service = mock_service(ListVideoLibrary, run=VideoLibraryDTO(WorkspaceDTO('workspace-1', 'Test'), []))
+        container = _build_container(
+            mindmap_node={"id": "root", "title": "T", "summary": "", "children": []},
+            library_service=library_service,
+        )
+
+        response = TestClient(create_app(container)).get("/api/videos/s1/v1/mindmap/export?format=md")
+
+        self.assertEqual(response.status_code, 200)
+        library_service.run.assert_not_called()
+
+    def test_export_returns_404_when_video_is_missing(self) -> None:
+        container = _build_container(
+            mindmap_node={"id": "root", "title": "T", "summary": "", "children": []},
+            video_exists=False,
+        )
+
+        response = TestClient(create_app(container)).get("/api/videos/s1/v1/mindmap/export?format=md")
+
+        self.assertEqual(response.status_code, 404)
+
     def test_export_returns_404_when_mindmap_not_found(self) -> None:
         container = _build_container(mindmap_node=None)
         client = TestClient(create_app(container))
@@ -75,6 +97,8 @@ def _build_container(
     root: Path | None = None,
     title: str = "测试视频",
     mindmap_node: dict | None = None,
+    video_exists: bool = True,
+    library_service=None,
 ) -> ApiContainer:
     """Build a minimal mock ApiContainer for mindmap export endpoint testing.
 
@@ -82,6 +106,8 @@ def _build_container(
         root: Temp directory root (defaults to current working directory).
         title: Video title used in the mindmap DTO and video source.
         mindmap_node: The mindmap dict to return, or None to simulate missing mindmap.
+        video_exists: Whether the targeted video lookup should return a card.
+        library_service: Optional ListVideoLibrary mock, used to assert it is not scanned.
 
     Returns:
         Production container with scoped services for the mindmap export endpoint.
@@ -103,12 +129,15 @@ def _build_container(
         title=title,
     )
 
+    card = LibraryVideoCardDTO('v1',title,'video.mp4',True,'ready')
+    library_service = library_service or mock_service(ListVideoLibrary, run=VideoLibraryDTO(WorkspaceDTO('workspace-1','Test'),
+        [LibrarySeriesDTO('s1',title,[card])]))
     return make_api_container(root_dir=resolved_root, services=make_workspace_services(
         get_video_source=mock_service(GetVideoSource, run=video_source),
         get_video_mindmap=mock_service(GetVideoMindmap, run=mindmap_dto),
-        linked_series_workspace=mock_service(SqlVideoWorkspace, get_video_title=title),
-        list_video_library=mock_service(ListVideoLibrary, run=VideoLibraryDTO(WorkspaceDTO('workspace-1','Test'),
-            [LibrarySeriesDTO('s1',title,[LibraryVideoCardDTO('v1',title,'video.mp4',True,'ready')])])),
+        linked_series_workspace=mock_service(SqlVideoWorkspace, get_video_title=title,
+            get_video_card=card if video_exists else None),
+        list_video_library=library_service,
     ))
 
 
