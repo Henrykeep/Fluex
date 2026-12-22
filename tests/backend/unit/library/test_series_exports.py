@@ -65,6 +65,14 @@ def test_raises_when_no_exportable_artifacts_exist() -> None:
         use_case.run("series-1", "mixed")
 
 
+def test_reports_a_missing_series_without_scanning_the_workspace() -> None:
+    workspace = FakeWorkspace()
+    use_case = ExportSeriesArchive(workspace)
+
+    with pytest.raises(LookupError, match="series not found 'missing'"):
+        use_case.run("missing", "mixed")
+
+
 def test_rejects_unknown_export_kind() -> None:
     workspace = FakeWorkspace()
     use_case = ExportSeriesArchive(workspace)
@@ -163,8 +171,11 @@ class FakeWorkspace:
             )
         }
 
+    def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
+        return self.series if self.series.id == series_id else None
+
     def list_series(self) -> list[LibrarySeriesDTO]:
-        return [self.series]
+        raise AssertionError("single-series lookups must not scan the workspace")
 
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         return self.summaries.get(video_id)

@@ -286,7 +286,7 @@ class GenerateStudyPlan:
         return self._workspace.get_video_study_plan(series_id, video_id)
 
     async def for_series(self, series_id: str, *, daily_minutes: int) -> dict[str, Any] | None:
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             return None
         videos: list[_Video] = []

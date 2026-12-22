@@ -1,0 +1,97 @@
+import asyncio
+
+import pytest
+
+from backend.video_summary.library.models import LibrarySeriesDTO, LibraryVideoCardDTO
+from backend.video_summary.library.usecases.series_mindmap_generation import GenerateSeriesMindmapFromLibrary
+from backend.video_summary.library.usecases.series_synopsis_generation import build_series_catalog_payload
+from backend.video_summary.library.usecases.study_plan import GenerateStudyPlan
+from backend.video_summary.library.usecases.summary_generation import GenerateSeriesSummaryFromLibrary
+
+
+class _SingleSeriesWorkspace:
+    """Only answers `get_series`; any whole-workspace scan fails the test."""
+
+    def __init__(self, series):
+        self._series = series
+
+    def get_series(self, series_id):
+        if self._series is None or self._series.id != series_id:
+            return None
+        return self._series
+
+    def list_series(self):
+        raise AssertionError("single-series lookups must not scan the workspace")
+
+    def get_video_summary(self, series_id, video_id):
+        return None
+
+
+def _series(videos=None):
+    return LibrarySeriesDTO(
+        id="series-1",
+        title="Series 1",
+        videos=videos
+        if videos is not None
+        else [
+            LibraryVideoCardDTO(
+                id="video-1",
+                title="Video 1",
+                source_name="video-1.mp4",
+                processed=True,
+                status="ready",
+            ),
+        ],
+    )
+
+
+def test_catalog_payload_reads_the_requested_series_directly():
+    workspace = _SingleSeriesWorkspace(_series())
+
+    payload = build_series_catalog_payload(workspace, "series-1")
+
+    assert payload["series_id"] == "series-1"
+    assert payload["series_title"] == "Series 1"
+    assert [video["video_id"] for video in payload["videos"]] == ["video-1"]
+    assert payload["videos"][0]["one_sentence_summary"] == ""
+
+
+def test_catalog_payload_reports_a_missing_series_without_a_scan():
+    workspace = _SingleSeriesWorkspace(None)
+
+    with pytest.raises(LookupError, match="series not found 'missing'"):
+        build_series_catalog_payload(workspace, "missing")
+
+
+def test_series_mindmap_reads_the_requested_series_directly():
+    workspace = _SingleSeriesWorkspace(_series())
+
+    assert asyncio.run(GenerateSeriesMindmapFromLibrary(workspace, generator=None).run("series-1")) is None
+
+
+def test_series_mindmap_reports_a_missing_series_without_a_scan():
+    workspace = _SingleSeriesWorkspace(None)
+
+    assert asyncio.run(GenerateSeriesMindmapFromLibrary(workspace, generator=None).run("missing")) is None
+
+
+def test_series_study_plan_reads_the_requested_series_directly():
+    workspace = _SingleSeriesWorkspace(_series())
+
+    assert asyncio.run(GenerateStudyPlan(workspace, generator=None).for_series("series-1", daily_minutes=30)) is None
+
+
+def test_series_study_plan_reports_a_missing_series_without_a_scan():
+    workspace = _SingleSeriesWorkspace(None)
+
+    assert asyncio.run(GenerateStudyPlan(workspace, generator=None).for_series("missing", daily_minutes=30)) is None
+
+
+def test_series_summary_generation_reads_the_requested_series_directly():
+    workspace = _SingleSeriesWorkspace(_series())
+    use_case = GenerateSeriesSummaryFromLibrary(workspace, generator=None, progress_tracker=None)
+
+    assert use_case._get_series("series-1").title == "Series 1"
+
+    with pytest.raises(LookupError, match="series not found 'missing'"):
+        use_case._get_series("missing")

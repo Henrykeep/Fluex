@@ -35,7 +35,7 @@ def build_series_catalog_payload(
     Raises:
         LookupError: 系列不存在。
     """
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         raise LookupError(f"series not found '{series_id}'")
 

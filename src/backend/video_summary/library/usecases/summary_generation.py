@@ -679,7 +679,7 @@ class GenerateSeriesSummaryFromLibrary:
 
     def _get_series(self, series_id: str) -> LibrarySeriesDTO:
         """从工作区读出系列 DTO；不存在则抛 `LookupError`。"""
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         return series

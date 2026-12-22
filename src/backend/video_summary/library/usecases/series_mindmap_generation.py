@@ -15,8 +15,7 @@ class GenerateSeriesMindmapFromLibrary:
         progress_reporter: ProgressReporter | None = None,
         max_depth: int | None = None,
     ):
-        series_list = self._workspace.list_series()
-        series = next((s for s in series_list if s.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None or not series.videos:
             return None
 
