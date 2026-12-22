@@ -326,23 +326,24 @@ class SqlJobRepository:
         if operations is not None and not operations:
             raise ValueError("operations must be non-empty when supplied.")
         with (self._queue_policy.lock() if self._queue_policy is not None else nullcontext()), self._session_factory.begin() as session:
-            now = _database_now(session)
-            self._recover_expired_leases(session, now)
-            statement = select(Job).where(
+            self._recover_expired_leases(session)
+            # 领取语句自带数据库时钟，空轮询不再单独执行一次 SELECT now()。
+            statement = select(Job, func.now()).where(
                 Job.status.in_(("queued", "retrying")),
-                Job.available_at <= now,
+                Job.available_at <= func.now(),
                 Job.cancel_requested_at.is_(None),
             )
             if operations is not None:
                 statement = statement.where(Job.operation.in_(operations))
-            job = session.scalar(
+            row = session.execute(
                 statement
                 .order_by(*(self._queue_policy.scheduling_order() if self._queue_policy is not None else (Job.available_at, Job.created_at)))
                 .with_for_update(skip_locked=True)
                 .limit(1)
-            )
-            if job is None:
+            ).first()
+            if row is None:
                 return None
+            job, now = row[0], row[1]
             token = secrets.token_urlsafe(32)
             lease_expires_at = now + timedelta(seconds=lease_seconds)
             job.status = "running"
@@ -986,12 +987,16 @@ class SqlJobRepository:
         events = [_event_snapshot(event, started_at=started_at) for _, _, event in rows if event is not None]
         return status, events
 
-    def _recover_expired_leases(self, session: Session, now: datetime) -> None:
+    def _recover_expired_leases(self, session: Session) -> None:
         expired = session.scalars(
             select(Job)
-            .where(Job.status.in_(("running", "cancelling")), Job.lease_expires_at.is_not(None), Job.lease_expires_at < now)
+            .where(Job.status.in_(("running", "cancelling")), Job.lease_expires_at.is_not(None), Job.lease_expires_at < func.now())
             .with_for_update(skip_locked=True)
         ).all()
+        if not expired:
+            # 没有过期租约时无需单独读取数据库时钟。
+            return
+        now = _database_now(session)
         for job in expired:
             attempt = session.scalar(
                 select(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.attempt_no == job.attempt_count)
