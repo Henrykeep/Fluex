@@ -188,8 +188,11 @@ def test_series_deletion_batches_per_video_row_deletes(stored_video, mysql_sessi
         assert workspace.delete_series(series_id)
     finally:
         event.remove(engine, "before_cursor_execute", record)
-    assert len([item for item in statements if item.startswith("DELETE FROM transcripts")]) == 1
-    assert len([item for item in statements if item.startswith("DELETE FROM videos")]) == 1
+    for table, column in (("transcripts", "video_id"), ("artifacts", "video_id"),
+                          ("external_media_references", "video_id"), ("media_objects", "video_id"),
+                          ("videos", "id")):
+        matches = [item for item in statements if item.startswith(f"DELETE FROM {table} WHERE {column} ")]
+        assert len(matches) == 1, table
     with mysql_sessions() as session:
         assert session.scalar(select(func.count()).select_from(Video).where(Video.series_id == series_id)) == 0
         deleted_events = session.scalar(select(func.count()).select_from(OutboxEvent).where(
