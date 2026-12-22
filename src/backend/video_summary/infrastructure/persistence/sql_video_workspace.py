@@ -1249,8 +1249,8 @@ class SqlVideoWorkspace:
                     WHERE a.workspace_id=:workspace AND (a.series_id=:series OR a.video_id IN
                     (SELECT id FROM videos WHERE series_id=:series))"""), {"series": series_id, "workspace": self._workspace_id}).mappings().all()
                 cleanup = self._prepare_resource_cleanup(session, rows=rows, video_ids=video_ids, series_id=series_id)
+                self._delete_videos_rows(session, video_ids)
                 for video_id in video_ids:
-                    self._delete_video_rows(session, video_id)
                     self._enqueue_index_change(session, series_id=series_id, video_id=video_id, event_type="video_deleted")
                 session.execute(text("DELETE FROM artifacts WHERE series_id=:series"), {"series": series_id})
                 session.execute(text("DELETE FROM series WHERE id=:series"), {"series": series_id})
@@ -1260,10 +1260,17 @@ class SqlVideoWorkspace:
 
     @staticmethod
     def _delete_video_rows(session: Session, video_id: str) -> None:
+        SqlVideoWorkspace._delete_videos_rows(session, [video_id])
+
+    @staticmethod
+    def _delete_videos_rows(session: Session, video_ids: list[str]) -> None:
         # Remove restrictive references first; the remaining content uses FK cascades.
+        if not video_ids:
+            return
         for table in ("transcripts", "artifacts", "external_media_references", "media_objects", "videos"):
             column = "id" if table == "videos" else "video_id"
-            session.execute(text(f"DELETE FROM {table} WHERE {column}=:video"), {"video": video_id})
+            session.execute(text(f"DELETE FROM {table} WHERE {column} IN :videos").bindparams(
+                bindparam("videos", expanding=True)), {"videos": video_ids})
 
     def _prepare_resource_cleanup(self, session: Session, *, rows, video_ids: list[str],
         series_id: str | None = None) -> dict[str, Any]:

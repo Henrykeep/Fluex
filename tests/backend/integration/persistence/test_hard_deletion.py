@@ -1,7 +1,7 @@
 from io import BytesIO
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, func, select, text
 
 from backend.api.adapters.durable_workspace_index_refresher import submit_workspace_index_event
 from backend.core.ids import new_ulid
@@ -172,3 +172,26 @@ def test_deleting_empty_series(stored_video, mysql_sessions):
     assert workspace.delete_series(series_id)
     with mysql_sessions() as session:
         assert session.get(Series, series_id) is None
+
+
+def test_series_deletion_batches_per_video_row_deletes(stored_video, mysql_sessions):
+    workspace, series_id, _ = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    extra_ids = [control.create_video(series_id=series_id, title=f"Extra {index}", source_kind="local")
+        for index in range(4)]
+    engine = mysql_sessions.kw["bind"]
+    statements = []
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert workspace.delete_series(series_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len([item for item in statements if item.startswith("DELETE FROM transcripts")]) == 1
+    assert len([item for item in statements if item.startswith("DELETE FROM videos")]) == 1
+    with mysql_sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Video).where(Video.series_id == series_id)) == 0
+        deleted_events = session.scalar(select(func.count()).select_from(OutboxEvent).where(
+            OutboxEvent.workspace_id == workspace.workspace_id, OutboxEvent.event_type == "video_deleted"))
+    assert deleted_events == 1 + len(extra_ids)
