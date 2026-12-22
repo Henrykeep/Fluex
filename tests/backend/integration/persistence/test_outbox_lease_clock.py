@@ -1,5 +1,7 @@
 """Outbox 交付确认与失败释放一次写回，释放时不再单独读取时钟。"""
 
+import dataclasses
+
 import pytest
 from sqlalchemy import event, func, select
 
@@ -53,6 +55,17 @@ def test_confirm_delivered_is_one_statement(mysql_sessions):
         assert row.delivered_at is not None and row.claimed_at is None and row.claim_token is None
     with pytest.raises(RuntimeError):
         repository.confirm_delivered(claimed)
+
+
+def test_confirm_delivered_rejects_wrong_token_without_touching_row(mysql_sessions):
+    claimed = _claimed_event(mysql_sessions)
+    stale = dataclasses.replace(claimed, claim_token="stale-token")
+    repository = SqlOutboxRepository(mysql_sessions)
+    with pytest.raises(RuntimeError):
+        repository.confirm_delivered(stale)
+    with mysql_sessions() as session:
+        row = session.get(OutboxEvent, claimed.id)
+        assert row.delivered_at is None and row.claim_token == "token"
 
 
 def test_release_failed_reads_clock_with_lease_row(mysql_sessions):
