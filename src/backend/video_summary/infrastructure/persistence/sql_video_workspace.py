@@ -1680,8 +1680,26 @@ class SqlVideoWorkspace:
             session.execute(text("DELETE FROM knowledge_cards WHERE video_id=:video"), {"video": video_id})
             session.execute(text("DELETE FROM knowledge_card_sets WHERE video_id=:video"), {"video": video_id})
             session.execute(text("INSERT INTO knowledge_card_sets (video_id,content_version,title,status,created_at,updated_at) VALUES (:video,:version,:title,'ready',NOW(),NOW())"), {"video": video_id, "version": version, "title": title})
-            for ordinal, card in enumerate(cards):
-                session.execute(text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"), {"id": persisted_ids[card.id], "video": video_id, "ordinal": ordinal, "title": card.title, "kind": card.kind, "summary": card.summary, "details": card.details, "tags": __import__('json').dumps(card.tags), "keywords": __import__('json').dumps(card.keywords), "related": __import__('json').dumps([persisted_ids[related_id] for related_id in card.related_card_ids if related_id in persisted_ids])})
+            if cards:
+                # 一次 executemany 写入整批卡片，避免每张卡一次数据库往返。
+                session.execute(
+                    text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"),
+                    [
+                        {
+                            "id": persisted_ids[card.id],
+                            "video": video_id,
+                            "ordinal": ordinal,
+                            "title": card.title,
+                            "kind": card.kind,
+                            "summary": card.summary,
+                            "details": card.details,
+                            "tags": json.dumps(card.tags),
+                            "keywords": json.dumps(card.keywords),
+                            "related": json.dumps([persisted_ids[related_id] for related_id in card.related_card_ids if related_id in persisted_ids]),
+                        }
+                        for ordinal, card in enumerate(cards)
+                    ],
+                )
             _enqueue_outbox_event(
                 session,
                 workspace_id=self._workspace_id,
