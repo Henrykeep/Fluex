@@ -11,19 +11,11 @@ def test_series_progress_stream_reuses_the_precheck_snapshot_as_first_frame():
         status="succeeded", cancel_requested=False, failure_detail=None, started_at=now)
     class Repository:
         def __init__(self):
-            self.gets = []
-            self.children_queries = 0
-            self.event_queries = 0
+            self.lookups = []
             self.history_queries = 0
-        def get(self, job_id, *, workspace_id):
-            self.gets.append(job_id)
-            return job
-        def children(self, *args, **kwargs):
-            self.children_queries += 1
-            return []
-        def events_for_jobs(self, job_ids, **kwargs):
-            self.event_queries += 1
-            return {}
+        def get_with_children(self, job_id, *, workspace_id):
+            self.lookups.append(job_id)
+            return job, []
         def events(self, job_id, **kwargs):
             self.history_queries += 1
             return []
@@ -39,8 +31,7 @@ def test_series_progress_stream_reuses_the_precheck_snapshot_as_first_frame():
     # 终态任务只推送一帧就关闭；预检读到的快照就是这一帧，不再重复查询。
     assert len(chunks) == 1
     assert '"status": "succeeded"' in chunks[0]
-    assert repository.gets == ["job"]
-    assert repository.children_queries == 1
+    assert repository.lookups == ["job"]
     assert repository.history_queries == 1
 
 
@@ -52,12 +43,10 @@ def test_series_progress_stream_rereads_after_a_running_frame():
     class Repository:
         def __init__(self):
             self.jobs = [job("running"), job("succeeded")]
-            self.gets = []
-        def get(self, job_id, *, workspace_id):
-            self.gets.append(job_id)
-            return self.jobs[min(len(self.gets) - 1, len(self.jobs) - 1)]
-        def children(self, *args, **kwargs):
-            return []
+            self.lookups = []
+        def get_with_children(self, job_id, *, workspace_id):
+            self.lookups.append(job_id)
+            return self.jobs[min(len(self.lookups) - 1, len(self.jobs) - 1)], []
         def events(self, job_id, **kwargs):
             return []
     repository = Repository()
@@ -73,4 +62,4 @@ def test_series_progress_stream_rereads_after_a_running_frame():
     assert len(chunks) == 2
     assert '"status": "running"' in chunks[0]
     assert '"status": "succeeded"' in chunks[1]
-    assert repository.gets == ["job", "job"]
+    assert repository.lookups == ["job", "job"]
