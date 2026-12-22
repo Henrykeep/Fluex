@@ -1729,14 +1729,16 @@ def get_video_generation_status(
 
 @router.get("/api/series/{series_id}/generate/progress")
 async def stream_series_generation_progress(series_id: str, container: WorkspaceServicesDep, job_repository: JobRepositoryDep, job_id: str) -> StreamingResponse:
-    await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
+    # 预检要在响应开始前返回 404，因此先同步读一次快照；这份快照直接作为首帧，不再重复读取。
+    initial = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
     async def events():
+        payload = initial
         while True:
-            payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
             yield f"event: progress\ndata: {json.dumps(payload['snapshot'], ensure_ascii=False)}\n\n"
             if payload["snapshot"]["status"] in {"succeeded", "failed", "cancelled", "idle"}:
                 return
             await asyncio.sleep(0.5)
+            payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
 
 
