@@ -43,8 +43,18 @@ class SqlRagSourceRepository:
                 else:
                     session.execute(text("UPDATE rag_documents SET source_content_version=:version,content_hash=:hash,state='ready',updated_at=NOW() WHERE id=:id"), {"id": document_id, "version": version, "hash": content_hash})
                     session.execute(text("DELETE FROM rag_chunks WHERE document_id=:id"), {"id": document_id})
-                for ordinal, chunk in enumerate(chunks):
-                    session.execute(text("INSERT INTO rag_chunks (id,document_id,source_content_version,ordinal,text,text_hash,start_ms,end_ms,chapter_id,note_id,card_id,metadata) VALUES (:id,:document,:version,:ordinal,:text,:hash,:start,:end,:chapter,:note,:card,CAST(:metadata AS JSON))"), {"id": new_ulid(), "document": document_id, "version": version, "ordinal": ordinal, "text": chunk["text"], "hash": _hash(chunk["text"]), "start": chunk.get("start_ms"), "end": chunk.get("end_ms"), "chapter": None, "note": chunk.get("note_id"), "card": chunk.get("card_id"), "metadata": json.dumps(chunk.get("metadata", {}), ensure_ascii=False)})
+                if chunks:
+                    session.execute(
+                        text("INSERT INTO rag_chunks (id,document_id,source_content_version,ordinal,text,text_hash,start_ms,end_ms,chapter_id,note_id,card_id,metadata) VALUES (:id,:document,:version,:ordinal,:text,:hash,:start,:end,:chapter,:note,:card,:metadata)"),
+                        [
+                            {"id": new_ulid(), "document": document_id, "version": version, "ordinal": ordinal,
+                             "text": chunk["text"], "hash": _hash(chunk["text"]),
+                             "start": chunk.get("start_ms"), "end": chunk.get("end_ms"),
+                             "chapter": None, "note": chunk.get("note_id"), "card": chunk.get("card_id"),
+                             "metadata": json.dumps(chunk.get("metadata", {}), ensure_ascii=False)}
+                            for ordinal, chunk in enumerate(chunks)
+                        ],
+                    )
             return sum(len(chunks) for chunks in documents.values())
 
     def current_chunks(self, *, workspace_id: str, series_id: str) -> list[dict[str, object]]:
