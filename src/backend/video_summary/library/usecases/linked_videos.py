@@ -110,12 +110,9 @@ class CreateAgentLinkedSeries:
         normalized_title = title.strip()
         if not normalized_title:
             raise ValueError("title cannot be blank")
-        existing = next(
-            (item for item in self._workspace.list_series() if item.is_agent_managed and item.title == normalized_title),
-            None,
-        )
-        if existing is not None:
-            linked_existing = self._workspace.get_linked_series(existing.id)
+        existing_id = self._workspace.find_agent_series_id_by_title(normalized_title)
+        if existing_id is not None:
+            linked_existing = self._workspace.get_linked_series(existing_id)
             if linked_existing is not None:
                 return _to_series_dto(linked_existing)
 

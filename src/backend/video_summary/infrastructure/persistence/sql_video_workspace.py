@@ -810,6 +810,20 @@ class SqlVideoWorkspace:
         target.mkdir(parents=True, exist_ok=True)
         return target
 
+    def find_agent_series_id_by_title(self, title: str) -> str | None:
+        """只读取标题匹配的链接系列元数据，不构建整库视频卡片。"""
+        with self._sessions() as session:
+            rows = session.execute(text("""SELECT s.id,s.title,m.payload FROM series s
+                JOIN linked_series_metadata m ON m.series_id=s.id
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1
+                AND s.title=:title
+                ORDER BY s.position,s.created_at"""), {"workspace": self._workspace_id, "title": title}).mappings().all()
+        for row in rows:
+            # 数据库排序规则可能把大小写不同的标题视为相等，这里保持原有的精确比较语义。
+            if row["title"] == title and bool(_json_object(row["payload"]).get("is_agent_managed")):
+                return row["id"]
+        return None
+
     def get_linked_series(self, series_id: str) -> LinkedSeries | None:
         with self._sessions() as session:
             row = session.execute(text("SELECT s.title,m.payload FROM linked_series_metadata m JOIN series s ON s.id=m.series_id WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL"), {"series": series_id, "workspace": self._workspace_id}).mappings().first()

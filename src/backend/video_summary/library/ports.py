@@ -336,6 +336,9 @@ class LinkedSeriesResolverWorkspace(VideoLibraryReader, LinkedSeriesStore, Proto
     def ensure_bilibili_inbox_series(self) -> str:
         """取得浏览器扩展 Bilibili 视频的专用收件箱；首次导入时创建。"""
 
+    def find_agent_series_id_by_title(self, title: str) -> str | None:
+        """按标题查找由 agent 管理的链接系列 ID；没有匹配时返回 None。"""
+
 
 class VideoSummaryGenerator(Protocol):
     """视频总结的异步生成端口。
