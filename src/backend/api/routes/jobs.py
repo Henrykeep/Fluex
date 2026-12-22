@@ -93,16 +93,15 @@ async def stream_job_events(
 ) -> StreamingResponse:
     if after_sequence < 0:
         raise HTTPException(status_code=400, detail="after_sequence cannot be negative")
-    if job_repository.get(job_id, workspace_id=context.workspace_id) is None:
+    # 预检的同一快照直接作为首帧，不再先 get 一次再立即重读。
+    first_page = job_repository.events_with_status(job_id, after_sequence=after_sequence, workspace_id=context.workspace_id)
+    if first_page is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     async def event_stream():
         sequence = after_sequence
-        while True:
-            # 状态与增量事件一次读取，看到终态时同一快照里的完成事件也已取到。
-            page = job_repository.events_with_status(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
-            if page is None:
-                break
+        page = first_page
+        while page is not None:
             status, events = page
             for event in events:
                 sequence = event.sequence
@@ -120,6 +119,8 @@ async def stream_job_events(
             if status in _TERMINAL_STATUSES:
                 break
             await asyncio.sleep(0.25)
+            # 状态与增量事件一次读取，看到终态时同一快照里的完成事件也已取到。
+            page = job_repository.events_with_status(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
 
     return StreamingResponse(
         event_stream(),
