@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from backend.core.ids import new_ulid
 from backend.video_summary.infrastructure.persistence.models import (
@@ -178,3 +178,20 @@ def test_tools_return_none_for_a_missing_video(stored_video):
 
     assert workspace.get_video_workspace_tools(series_id, "missing-video") is None
     assert workspace.get_video_workspace_tools("missing-series", "missing-video") is None
+
+
+def test_tools_read_presence_in_one_statement(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    statements = []
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    engine = mysql_sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        tools = workspace.get_video_workspace_tools(series_id, video_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    selects = [item for item in statements if item.strip().upper().startswith("SELECT")]
+    assert len(selects) == 1
+    assert tools is not None and tools.overview.generated is False
