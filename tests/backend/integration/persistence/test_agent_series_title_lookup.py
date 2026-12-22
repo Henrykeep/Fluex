@@ -21,12 +21,21 @@ def _save_linked(workspace, title: str, *, is_agent_managed: bool) -> str:
 def test_agent_series_lookup_is_exact_and_ignores_user_series(stored_video, mysql_sessions):
     workspace, _, _ = stored_video
     control = SqlControlPlaneRepository(mysql_sessions)
-    user_linked_id = _save_linked(workspace, "Agent 课程", is_agent_managed=False)
+    _save_linked(workspace, "Agent 课程", is_agent_managed=False)
     control.create_series(workspace_id=workspace.workspace_id, title="Agent 课程", position=99)
     agent_id = _save_linked(workspace, "Agent 课程", is_agent_managed=True)
-    _save_linked(workspace, "其他课程", is_agent_managed=True)
+    other_id = _save_linked(workspace, "其他课程", is_agent_managed=True)
 
     assert workspace.find_agent_series_id_by_title("Agent 课程") == agent_id
     assert workspace.find_agent_series_id_by_title("agent 课程") is None
-    assert workspace.find_agent_series_id_by_title("其他课程") != user_linked_id
+    assert workspace.find_agent_series_id_by_title("其他课程") == other_id
     assert workspace.find_agent_series_id_by_title("missing") is None
+
+
+def test_agent_series_lookup_returns_the_first_matching_series_by_position(stored_video):
+    workspace, _, _ = stored_video
+    first_id = _save_linked(workspace, "重复标题", is_agent_managed=True)
+    second_id = _save_linked(workspace, "重复标题", is_agent_managed=True)
+
+    assert first_id != second_id
+    assert workspace.find_agent_series_id_by_title("重复标题") == first_id
