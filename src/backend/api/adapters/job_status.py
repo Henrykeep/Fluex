@@ -20,12 +20,17 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
             status = "cancelled"
         else:
             status = "succeeded"
-    history = repository.events(job.id, after_sequence=0, workspace_id=workspace_id)
+    if children:
+        histories = repository.events_for_jobs(
+            [job.id, *(child.id for child in children)], after_sequence=0, workspace_id=workspace_id)
+        history = histories.get(job.id, [])
+    else:
+        history = repository.events(job.id, after_sequence=0, workspace_id=workspace_id)
     event = history[-1] if history else None
     progress = max((item.progress for item in history if item.progress is not None), default=0)
     detail = f"已结束 {finished}/{len(children)} 个视频任务" if children else job.failure_detail or (event.detail if event else None)
     if children:
-        child_histories = [(child, repository.events(child.id, after_sequence=0, workspace_id=workspace_id)) for child in children]
+        child_histories = [(child, histories.get(child.id, [])) for child in children]
         progress = sum(100 if child.status in terminal else
             max((item.progress for item in events if item.progress is not None), default=0)
             for child, events in child_histories) / len(children)

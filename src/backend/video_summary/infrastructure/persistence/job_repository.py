@@ -932,20 +932,25 @@ class SqlJobRepository:
                 .where(JobEvent.job_id == job_id, JobEvent.sequence > after_sequence)
                 .order_by(JobEvent.sequence)
             ).all()
-        return [
-            JobEventSnapshot(
-                sequence=row.sequence,
-                # 重放历史步骤时不能把它们都标成当前终态，否则客户端会在
-                # 第一条旧事件处关闭连接，丢失后面的真实步骤和完成事件。
-                status=(row.stage if row.stage in {"queued", "retrying", "cancelling", "succeeded", "failed", "cancelled"} else "running"),
-                stage=row.stage,
-                progress=row.progress,
-                detail=row.detail,
-                occurred_at=row.created_at,
-                started_at=status.started_at,
-            )
-            for row in rows
-        ]
+        return [_event_snapshot(row, started_at=status.started_at) for row in rows]
+
+    def events_for_jobs(self, job_ids: list[str], *, after_sequence: int = 0, workspace_id: str | None = None) -> dict[str, list[JobEventSnapshot]]:
+        """一次查询取回多个任务的事件，用于系列批量的进度轮询。"""
+        if not job_ids:
+            return {}
+        statement = (
+            select(JobEvent, Job.started_at)
+            .join(Job, Job.id == JobEvent.job_id)
+            .where(JobEvent.job_id.in_(job_ids), JobEvent.sequence > after_sequence)
+        )
+        if workspace_id is not None:
+            statement = statement.where(Job.workspace_id == workspace_id)
+        with self._session_factory() as session:
+            rows = session.execute(statement.order_by(JobEvent.job_id, JobEvent.sequence)).all()
+        grouped: dict[str, list[JobEventSnapshot]] = {}
+        for event, started_at in rows:
+            grouped.setdefault(event.job_id, []).append(_event_snapshot(event, started_at=started_at))
+        return grouped
 
     def _recover_expired_leases(self, session: Session, now: datetime) -> None:
         expired = session.scalars(
@@ -1037,6 +1042,20 @@ class SqlJobRepository:
         attempt.outcome = outcome
         attempt.failure_code = failure_code
         attempt.failure_detail = failure_detail
+
+
+def _event_snapshot(row: JobEvent, *, started_at: datetime | None) -> JobEventSnapshot:
+    return JobEventSnapshot(
+        sequence=row.sequence,
+        # 重放历史步骤时不能把它们都标成当前终态，否则客户端会在
+        # 第一条旧事件处关闭连接，丢失后面的真实步骤和完成事件。
+        status=(row.stage if row.stage in {"queued", "retrying", "cancelling", "succeeded", "failed", "cancelled"} else "running"),
+        stage=row.stage,
+        progress=row.progress,
+        detail=row.detail,
+        occurred_at=row.created_at,
+        started_at=started_at,
+    )
 
 
 def _snapshot(job: Job) -> JobSnapshot:
