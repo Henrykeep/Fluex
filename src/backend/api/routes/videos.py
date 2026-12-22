@@ -1788,26 +1788,6 @@ def _build_mindmap_task_id(series_id: str, video_id: str) -> str:
     return f"mindmap|{series_id}|{video_id}"
 
 
-def _get_pending_series_videos(container, series_id: str) -> list[object]:
-    """获取系列下所有未处理（processed=False）的视频列表。
-
-    Args:
-        container: API 容器。
-        series_id: 系列 ID。
-
-    Returns:
-        未处理视频的列表。
-
-    Raises:
-        HTTPException(404): 系列不存在。
-    """
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    if series is None:
-        raise HTTPException(status_code=404, detail=f"series not found '{series_id}'")
-    return [video for video in series.videos if not video.processed]
-
-
 def _ensure_video_exists(container, series_id: str, video_id: str):
     """确认视频资源存在；媒体动作由调用方额外要求可用源文件。
 
