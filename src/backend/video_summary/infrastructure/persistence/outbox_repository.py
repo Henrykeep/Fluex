@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.models import OutboxEvent
@@ -99,17 +99,19 @@ class SqlOutboxRepository:
             return claimed
 
     def confirm_delivered(self, event: ClaimedOutboxEvent) -> None:
+        # 条件更新同时完成租约校验与状态写入，省去先读后写与单独的时钟查询。
         with self._sessions.begin() as session:
-            row = session.scalar(
-                select(OutboxEvent)
-                .where(OutboxEvent.id == event.id, OutboxEvent.claim_token == event.claim_token)
-                .with_for_update()
-            )
-            if row is None or row.delivered_at is not None:
+            changed = session.execute(
+                update(OutboxEvent)
+                .where(
+                    OutboxEvent.id == event.id,
+                    OutboxEvent.claim_token == event.claim_token,
+                    OutboxEvent.delivered_at.is_(None),
+                )
+                .values(delivered_at=func.now(), claimed_at=None, claim_token=None)
+            ).rowcount
+            if not changed:
                 raise RuntimeError("Outbox event lease is no longer valid.")
-            row.delivered_at = _database_now(session)
-            row.claimed_at = None
-            row.claim_token = None
 
     def release_failed(
         self,
@@ -123,22 +125,23 @@ class SqlOutboxRepository:
         if not failure_detail.strip():
             raise ValueError("failure_detail is required.")
         with self._sessions.begin() as session:
-            row = session.scalar(
-                select(OutboxEvent)
+            # 租约行读取同时带回数据库时钟，重试时间与死信时间直接使用该值。
+            row = session.execute(
+                select(OutboxEvent, func.now())
                 .where(OutboxEvent.id == event.id, OutboxEvent.claim_token == event.claim_token)
                 .with_for_update()
-            )
-            if row is None or row.delivered_at is not None:
+            ).first()
+            if row is None or row[0].delivered_at is not None:
                 raise RuntimeError("Outbox event lease is no longer valid.")
-            now = _database_now(session)
-            row.attempt_count += 1
-            row.last_error = failure_detail
-            row.claimed_at = None
-            row.claim_token = None
-            if row.attempt_count >= retry_policy.max_attempts:
-                row.dead_lettered_at = now
+            stored, now = row[0], row[1]
+            stored.attempt_count += 1
+            stored.last_error = failure_detail
+            stored.claimed_at = None
+            stored.claim_token = None
+            if stored.attempt_count >= retry_policy.max_attempts:
+                stored.dead_lettered_at = now
                 return True
-            row.available_at = now + retry_policy.retry_delay(row.attempt_count)
+            stored.available_at = now + retry_policy.retry_delay(stored.attempt_count)
             return False
 
     def purge_delivered(self, *, retention: timedelta) -> int:
