@@ -1,3 +1,5 @@
+from sqlalchemy import event
+
 from backend.core.ids import new_ulid
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
@@ -60,6 +62,34 @@ def test_events_for_jobs_groups_matching_histories_in_one_scoped_read(stored_vid
         workspace_id=other_workspace) == {}
     assert "missing" not in repository.events_for_jobs([first.id, "missing"], after_sequence=0,
         workspace_id=workspace.workspace_id)
+
+
+def test_events_reads_the_job_and_history_in_one_statement(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    repository = SqlJobRepository(mysql_sessions)
+    submitted = repository.submit(
+        workspace_id=workspace.workspace_id, resource_type="video", resource_id=video_id,
+        operation="test_single_events_read", request_payload={"series_id": series_id},
+        active_key=f"single-events:{video_id}", idempotency_scope_id=None, idempotency_key=None,
+    )
+    claim = repository.claim(worker_id="single-events", lease_seconds=60,
+        operations=frozenset({"test_single_events_read"}))
+    repository.append_progress(claim, stage="transcribe", progress=40, detail="Working")
+    statements = []
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    engine = mysql_sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        history = repository.events(submitted.id, after_sequence=1,
+            workspace_id=workspace.workspace_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert [item.stage for item in history] == ["claimed", "transcribe"]
+    assert len([item for item in statements if item.lstrip().upper().startswith("SELECT")]) == 1
+    assert repository.events("missing", after_sequence=0,
+        workspace_id=workspace.workspace_id) == []
 
 
 def test_events_with_status_matches_events_in_one_read(stored_video, mysql_sessions):
