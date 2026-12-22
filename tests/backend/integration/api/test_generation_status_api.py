@@ -130,6 +130,20 @@ class GenerationStatusApiTests(unittest.TestCase):
         self.assertIn('重新上传', response.json()['detail'])
         self.assertEqual(repository.calls, [])
 
+    def test_series_missing_media_takes_priority_over_a_video_conflict(self) -> None:
+        container = _build_container()
+        repository = _FakeJobRepository(active_video=True)
+        container = replace(container, job_repository=repository)
+        source = create_autospec(GetVideoSource, instance=True, spec_set=True)
+        source.run.return_value = None
+        replace_test_services(container, get_video_source=source)
+
+        response = TestClient(create_app(container)).post("/api/series/series-1/generate")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("重新上传", response.json()["detail"])
+        self.assertEqual(repository.calls, [])
+
     def test_duplicate_series_submit_returns_existing_parent_job(self) -> None:
         container = _build_container()
         container = replace(container, job_repository=_FakeJobRepository(conflict=True))

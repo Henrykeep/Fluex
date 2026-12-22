@@ -691,7 +691,7 @@ class SqlJobRepository:
     def request_cancel_series_generation(self, *, workspace_id: str, series_id: str, run_id: str | None = None) -> list[JobSnapshot]:
         """Cancel an active series batch and every generation child it owns."""
 
-        active_statuses = ("queued", "retrying", "running", "cancelling", "waiting_children")
+        active_statuses = _ACTIVE_JOB_STATUSES
         with self._session_factory.begin() as session:
             parent = session.scalar(
                 select(Job)
