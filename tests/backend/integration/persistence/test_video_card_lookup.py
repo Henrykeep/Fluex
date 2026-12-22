@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from sqlalchemy import text
+
 from backend.core.ids import new_ulid
+from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.models import Artifact
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
 
@@ -121,3 +124,19 @@ def test_get_series_matches_the_listed_series_for_a_linked_series(stored_video):
 
     assert card == listed
     assert card.is_linked is True
+
+
+def test_list_active_video_ids_tracks_visibility(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    other = SqlControlPlaneRepository(mysql_sessions).create_video(
+        series_id=series_id, title="Second", source_kind="local")
+
+    assert workspace.list_active_video_ids(series_id) == {video_id, other}
+    assert workspace.list_active_video_ids("missing-series") == set()
+
+    assert workspace.delete_video(series_id, other)
+    assert workspace.list_active_video_ids(series_id) == {video_id}
+
+    with mysql_sessions.begin() as session:
+        session.execute(text("UPDATE series SET import_published=0 WHERE id=:id"), {"id": series_id})
+    assert workspace.list_active_video_ids(series_id) == set()

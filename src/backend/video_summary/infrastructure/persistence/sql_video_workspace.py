@@ -261,6 +261,14 @@ class SqlVideoWorkspace:
             return session.execute(text("SELECT title FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL AND import_published=1"),
                 {"series": series_id, "workspace": self._workspace_id}).scalar()
 
+    def list_active_video_ids(self, series_id: str) -> set[str]:
+        """Read the visible video ids of one published series without building cards."""
+        with self._sessions() as session:
+            return set(session.execute(text("""SELECT v.id FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE s.id=:series AND s.workspace_id=:workspace
+                AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL"""),
+                {"series": series_id, "workspace": self._workspace_id}).scalars().all())
+
     def get_video_title(self, series_id: str, video_id: str) -> str | None:
         """Read owned video identity without opening or materializing its original media."""
         with self._sessions() as session:

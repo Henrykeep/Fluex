@@ -368,11 +368,17 @@ class SeriesRetrievalService:
                 ),
             )
             nodes = retriever.retrieve(query)
-        active_resources = {series.id: {video.id for video in series.videos} for series in self._workspace.list_series()}
+        active_video_ids: dict[object, set[str]] = {}
         hits: list[dict[str, object]] = []
         for item in nodes:
             metadata = dict(getattr(item.node, "metadata", {}) or {})
-            if metadata.get("video_id") not in active_resources.get(metadata.get("series_id"), set()):
+            metadata_series_id = metadata.get("series_id")
+            if metadata_series_id not in active_video_ids:
+                active_video_ids[metadata_series_id] = (
+                    self._workspace.list_active_video_ids(metadata_series_id)
+                    if isinstance(metadata_series_id, str) else set()
+                )
+            if metadata.get("video_id") not in active_video_ids[metadata_series_id]:
                 continue
             hit = {
                 "doc_id": str(metadata.get("doc_id", "")),
