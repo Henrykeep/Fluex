@@ -64,12 +64,12 @@ def job_statistics(job_repository: JobRepositoryDep, context: WorkspaceContext =
 
 @router.get("/api/jobs/{job_id}")
 def get_job(job_id: str, job_repository: JobRepositoryDep, context: WorkspaceContext = Depends(get_workspace_context)) -> dict[str, object]:
-    snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
+    # 父任务与子任务一次读取；非批量任务的子任务列表自然为空。
+    snapshot, children = job_repository.get_with_children(job_id, workspace_id=context.workspace_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="job not found")
     payload = job_snapshot_payload(snapshot)
     if snapshot.operation == "generate_series_batch":
-        children = job_repository.children(job_id, workspace_id=context.workspace_id)
         payload["children"] = [job_snapshot_payload(child) for child in children]
         payload["dispatch_complete"] = snapshot.status == "succeeded"
         payload["batch_complete"] = snapshot.status in _TERMINAL_STATUSES and all(child.status in _TERMINAL_STATUSES for child in children)
