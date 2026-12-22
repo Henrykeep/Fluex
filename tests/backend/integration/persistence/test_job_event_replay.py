@@ -60,3 +60,35 @@ def test_events_for_jobs_groups_matching_histories_in_one_scoped_read(stored_vid
         workspace_id=other_workspace) == {}
     assert "missing" not in repository.events_for_jobs([first.id, "missing"], after_sequence=0,
         workspace_id=workspace.workspace_id)
+
+
+def test_events_with_status_matches_events_in_one_read(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    repository = SqlJobRepository(mysql_sessions)
+    submitted = repository.submit(
+        workspace_id=workspace.workspace_id, resource_type="video", resource_id=video_id,
+        operation="test_status_events", request_payload={"series_id": series_id},
+        active_key=f"status-events:{video_id}", idempotency_scope_id=None, idempotency_key=None,
+    )
+    claim = repository.claim(worker_id="status-events", lease_seconds=60,
+        operations=frozenset({"test_status_events"}))
+    repository.append_progress(claim, stage="transcribe", progress=40, detail="Working")
+
+    status, events = repository.events_with_status(submitted.id, after_sequence=0,
+        workspace_id=workspace.workspace_id)
+
+    assert status == repository.get(submitted.id, workspace_id=workspace.workspace_id).status
+    assert events == repository.events(submitted.id, after_sequence=0,
+        workspace_id=workspace.workspace_id)
+    status_after, events_after = repository.events_with_status(submitted.id, after_sequence=2,
+        workspace_id=workspace.workspace_id)
+    assert status_after == status
+    assert events_after == repository.events(submitted.id, after_sequence=2,
+        workspace_id=workspace.workspace_id)
+
+    other_workspace = SqlControlPlaneRepository(mysql_sessions).create_workspace(
+        owner_scope_id=f"other-{new_ulid()}", title="Other")
+    assert repository.events_with_status(submitted.id, after_sequence=0,
+        workspace_id=other_workspace) is None
+    assert repository.events_with_status("missing", after_sequence=0,
+        workspace_id=workspace.workspace_id) is None

@@ -10,7 +10,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import (
@@ -951,6 +951,23 @@ class SqlJobRepository:
         for event, started_at in rows:
             grouped.setdefault(event.job_id, []).append(_event_snapshot(event, started_at=started_at))
         return grouped
+
+    def events_with_status(self, job_id: str, *, after_sequence: int, workspace_id: str | None = None) -> tuple[str, list[JobEventSnapshot]] | None:
+        """一次读取任务状态与增量事件，保证终态与完成事件来自同一快照。"""
+        statement = (
+            select(Job.status, Job.started_at, JobEvent)
+            .outerjoin(JobEvent, and_(JobEvent.job_id == Job.id, JobEvent.sequence > after_sequence))
+            .where(Job.id == job_id)
+        )
+        if workspace_id is not None:
+            statement = statement.where(Job.workspace_id == workspace_id)
+        with self._session_factory() as session:
+            rows = session.execute(statement.order_by(JobEvent.sequence)).all()
+        if not rows:
+            return None
+        status, started_at = rows[0][0], rows[0][1]
+        events = [_event_snapshot(event, started_at=started_at) for _, _, event in rows if event is not None]
+        return status, events
 
     def _recover_expired_leases(self, session: Session, now: datetime) -> None:
         expired = session.scalars(

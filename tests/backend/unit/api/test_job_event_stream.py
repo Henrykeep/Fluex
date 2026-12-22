@@ -9,22 +9,41 @@ from backend.core.context import WorkspaceContext
 from backend.video_summary.infrastructure.persistence.job_repository import JobEventSnapshot
 
 
-def test_stream_does_not_drop_completion_when_job_finishes_between_reads():
+def _event(sequence: int, status: str, stage: str, progress: float | None) -> JobEventSnapshot:
     now = datetime.now(timezone.utc)
-    repository = Mock()
-    # 校验请求、首轮取事件前、下一轮取事件前。
-    repository.get.side_effect = [job_snapshot(id="job-1", status=status) for status in ["running", "running", "succeeded"]]
-    repository.events.side_effect = [
-        [JobEventSnapshot(sequence=1, status="running", stage="understand_frames", progress=None,
-                          detail="Reading pictures", occurred_at=now, started_at=now)],
-        [JobEventSnapshot(sequence=2, status="succeeded", stage="succeeded", progress=100,
-                          detail="Done", occurred_at=now, started_at=now)],
-    ]
+    return JobEventSnapshot(sequence=sequence, status=status, stage=stage, progress=progress,
+                            detail=stage, occurred_at=now, started_at=now)
+
+
+def _collect(repository):
     async def collect():
         response = await stream_job_events("job-1", repository, WorkspaceContext("workspace-1", "actor-1", "request-1"))
         return [chunk async for chunk in response.body_iterator]
 
-    chunks = asyncio.run(collect())
+    return asyncio.run(collect())
+
+
+def test_stream_yields_completion_with_the_terminal_status_in_one_read():
+    repository = Mock()
+    repository.get.return_value = job_snapshot(id="job-1", status="running")
+    repository.events_with_status.side_effect = [
+        ("running", [_event(1, "running", "understand_frames", None)]),
+        ("succeeded", [_event(2, "succeeded", "succeeded", 100)]),
+    ]
+
+    chunks = _collect(repository)
+
     assert len(chunks) == 2
     assert '"status": "succeeded"' in chunks[-1]
-    assert repository.events.call_args_list[-1].kwargs["after_sequence"] == 1
+    assert repository.events_with_status.call_args_list[-1].kwargs["after_sequence"] == 1
+
+
+def test_stream_stops_when_the_job_disappears_mid_stream():
+    repository = Mock()
+    repository.get.return_value = job_snapshot(id="job-1", status="running")
+    repository.events_with_status.side_effect = [
+        ("running", [_event(1, "running", "transcribe", 10)]),
+        None,
+    ]
+
+    assert len(_collect(repository)) == 1
