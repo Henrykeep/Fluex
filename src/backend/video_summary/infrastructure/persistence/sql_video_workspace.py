@@ -1114,7 +1114,10 @@ class SqlVideoWorkspace:
             storage_mode=storage_mode,
         )
         self._import_paths(series_id, source_paths, storage_mode=storage_mode)
-        return next(item for item in self.list_series() if item.id == series_id)
+        series = self.get_series(series_id)
+        if series is None:
+            raise LookupError("Series does not exist.")
+        return series
 
     def can_hardlink(self, source_path: Path) -> bool:
         return self._blobs.can_hardlink(source_path)
@@ -1125,7 +1128,10 @@ class SqlVideoWorkspace:
         if storage_mode is None:
             raise LookupError("Series does not exist.")
         self._import_paths(series_id, source_paths, storage_mode=storage_mode)
-        return next(item.videos for item in self.list_series() if item.id == series_id)
+        series = self.get_series(series_id)
+        if series is None:
+            raise LookupError("Series does not exist.")
+        return series.videos
 
     def ensure_playground_series(self) -> str:
         return self._control.ensure_playground_series(workspace_id=self._workspace_id)

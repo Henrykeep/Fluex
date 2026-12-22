@@ -558,7 +558,7 @@ def build_workspace_services(
         processing_mode = str(payload.get("processing_mode") or "summary")
         if processing_mode not in {"summary", "transcript"}:
             raise ValueError("processing_mode must be summary or transcript.")
-        series = next((item for item in workspace.list_series() if item.id == series_id), None)
+        series = workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         pending = [

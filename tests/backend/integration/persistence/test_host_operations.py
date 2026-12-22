@@ -404,6 +404,36 @@ def test_retrying_series_dispatch_reuses_children_and_keeps_waiting(stored_video
         container.model_http_client.close()
 
 
+def test_series_batch_dispatch_reads_only_its_own_series(stored_video, mysql_sessions, tmp_path):
+    workspace, series_id, _ = stored_video
+    (tmp_path/'config').mkdir()
+    shutil.copyfile(Path(__file__).resolve().parents[4]/'config/settings.toml.example',
+        tmp_path/'config/settings.toml.example')
+    container = build_local_container(tmp_path, workspace=workspace)
+    repository = container.job_repository
+    context = container.context_provider.get_context(request_id='scoped-series-dispatch')
+    handler = container.workspace_services_provider.get_services(context).job_operation_handlers['generate_series_batch']
+    parent_id = new_ulid()
+    with mysql_sessions.begin() as session:
+        session.add(Job(id=parent_id, workspace_id=workspace.workspace_id, resource_type='series',
+            resource_id=series_id, operation='generate_series_batch', status='queued',
+            request_payload={'processing_mode': 'summary'}, active_key='scoped-dispatch:'+parent_id))
+    claim = repository.claim(worker_id='scoped-dispatch', lease_seconds=120,
+        operations=frozenset({'generate_series_batch'}))
+    assert claim.id == parent_id
+
+    def fail():
+        raise AssertionError('series dispatch must not scan every series in the workspace')
+
+    workspace.list_series = fail
+    try:
+        with bind_workspace_context(context):
+            assert asyncio.run(handler(claim, SqlJobProgressReporter(repository, claim))) is False
+        assert len(repository.children(parent_id, workspace_id=workspace.workspace_id)) == 1
+    finally:
+        container.model_http_client.close()
+
+
 def test_series_with_missing_media_fails_instead_of_succeeding_with_zero_children(stored_video, mysql_sessions, tmp_path):
     workspace, series_id, video = stored_video
     workspace.get_video_source(series_id, video).source_path.unlink()
