@@ -286,7 +286,7 @@ class SqlJobRepository:
 
     def complete_index_refresh(self, claim: ClaimedJob, revision: int, generation: str) -> None:
         with self._session_factory.begin() as session:
-            self._owned_job(session, claim, _database_now(session))
+            self._owned_job(session, claim)
             workspace = session.scalar(select(Workspace).where(Workspace.id == claim.workspace_id).with_for_update())
             workspace.index_generation = generation
             workspace.index_revision_completed = max(workspace.index_revision_completed, revision)
@@ -379,8 +379,7 @@ class SqlJobRepository:
 
     def renew_lease(self, claim: ClaimedJob, *, lease_seconds: int) -> datetime:
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            job = self._owned_job(session, claim, now)
+            job, now = self._owned_job(session, claim)
             expires_at = now + timedelta(seconds=lease_seconds)
             job.lease_expires_at = expires_at
             attempt = session.scalar(
@@ -405,8 +404,7 @@ class SqlJobRepository:
         allow_cancelling: bool = False,
     ) -> None:
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            job = self._owned_job(session, claim, now, allow_cancelling=allow_cancelling)
+            job, _ = self._owned_job(session, claim, allow_cancelling=allow_cancelling)
             self._append_event(session, job.id, job.status, stage, progress, detail)
 
     def cancel_requested(self, claim: ClaimedJob) -> bool:
@@ -567,8 +565,7 @@ class SqlJobRepository:
         if child_count < 1:
             raise ValueError("A waiting series batch requires at least one child.")
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            job = self._owned_job(session, claim, now)
+            job, now = self._owned_job(session, claim)
             job.status = "waiting_children"
             job.claimed_by = None
             job.lease_token = None
@@ -765,8 +762,7 @@ class SqlJobRepository:
 
     def mark_cancelled(self, claim: ClaimedJob, *, detail: str) -> None:
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            job = self._owned_job(session, claim, now, allow_cancelling=True)
+            job, now = self._owned_job(session, claim, allow_cancelling=True)
             job.status = "cancelled"
             job.active_key = None
             job.finished_at = now
@@ -778,13 +774,15 @@ class SqlJobRepository:
         """Atomically finish a worker-owned Job, unless its handler already finished it."""
 
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            current = session.scalar(select(Job).where(Job.id == claim.id).with_for_update())
-            if current is None:
+            row = session.execute(select(Job, func.now()).where(Job.id == claim.id).with_for_update()).first()
+            if row is None:
                 raise JobLeaseLostError("Job no longer exists.")
+            current, now = row[0], row[1]
             if current.status in {"succeeded", "cancelled"}:
                 return False
-            job = self._owned_job(session, claim, now, allow_cancelling=True)
+            # 同一行已加锁并带出时钟，直接校验所有权，不再重复读取任务行。
+            self._require_owned(current, claim, now, allow_cancelling=True)
+            job = current
             if job.cancel_requested_at is not None:
                 job.status = "cancelled"
                 job.active_key = None
@@ -817,8 +815,7 @@ class SqlJobRepository:
         attempt 记录里供排查），只有重试用尽才把错误展示给用户。
         """
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            job = self._owned_job(session, claim, now, allow_cancelling=True)
+            job, now = self._owned_job(session, claim, allow_cancelling=True)
             if job.cancel_requested_at is not None:
                 job.status = "cancelled"
                 job.active_key = None
@@ -1040,23 +1037,28 @@ class SqlJobRepository:
         session.add(JobEvent(id=new_ulid(), job_id=job_id, sequence=sequence, stage=stage, progress=progress, detail=detail))
 
     @staticmethod
-    def _owned_job(session: Session, claim: ClaimedJob, now: datetime, *, allow_cancelling: bool = False) -> Job:
-        statuses = ("running", "cancelling") if allow_cancelling else ("running",)
-        job = session.scalar(
-            select(Job)
-            .where(
-                Job.id == claim.id,
-                Job.status.in_(statuses),
-                Job.claimed_by == claim.worker_id,
-                Job.lease_token == claim.lease_token,
-                Job.lease_expires_at.is_not(None),
-                Job.lease_expires_at > now,
-            )
-            .with_for_update()
-        )
-        if job is None:
+    def _owned_job(session: Session, claim: ClaimedJob, *, allow_cancelling: bool = False) -> tuple[Job, datetime]:
+        # 所有权校验与数据库时钟一次取回，避免每次进度/心跳/收尾再多读一次时钟。
+        row = session.execute(
+            select(Job, func.now()).where(Job.id == claim.id).with_for_update()
+        ).first()
+        if row is None:
             raise JobLeaseLostError("Job lease is no longer valid.")
-        return job
+        job, now = row[0], row[1]
+        SqlJobRepository._require_owned(job, claim, now, allow_cancelling=allow_cancelling)
+        return job, now
+
+    @staticmethod
+    def _require_owned(job: Job, claim: ClaimedJob, now: datetime, *, allow_cancelling: bool = False) -> None:
+        statuses = ("running", "cancelling") if allow_cancelling else ("running",)
+        if (
+            job.status not in statuses
+            or job.claimed_by != claim.worker_id
+            or job.lease_token != claim.lease_token
+            or job.lease_expires_at is None
+            or job.lease_expires_at <= now
+        ):
+            raise JobLeaseLostError("Job lease is no longer valid.")
 
     @staticmethod
     def _finish_attempt(
