@@ -40,6 +40,7 @@ from backend.video_summary.infrastructure.config.settings import (
 )
 from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import build_fastembed_embedding
 from backend.video_summary.infrastructure.rag.rag_models import fastembed_model_roots, find_local_fastembed_model
+from backend.video_summary.library.models import LibrarySeriesDTO
 from backend.video_summary.library.ports import VideoLibraryReader
 
 INDEX_SCHEMA_VERSION = 7
@@ -205,16 +206,23 @@ class SeriesRetrievalService:
             source = lancedb.connect(str(source_dir)).open_table(INDEX_TABLE_NAME)
             lancedb.connect(self._db_uri).clone_table(INDEX_TABLE_NAME, source.to_lance().uri)
             copyfile(source_dir / "embedding-profile.json", Path(self._db_uri) / "embedding-profile.json")
-            current_series = {series.id: series for series in self._workspace.list_series()}
+            loaded_series: dict[str, LibrarySeriesDTO | None] = {}
+
+            def load_series(series_id: str) -> LibrarySeriesDTO | None:
+                """只加载本次变更涉及的系列，同一系列的多次变更复用同一次读取。"""
+                if series_id not in loaded_series:
+                    loaded_series[series_id] = self._workspace.get_series(series_id)
+                return loaded_series[series_id]
+
             for completed, change in enumerate(changes, start=1):
                 if check_cancelled is not None:
                     check_cancelled()
                 action, series_id = change["action"], change["series_id"]
-                series = current_series.get(series_id)
                 documents = []
                 reuse: dict[str, list[float]] = {}
                 if action in {"upsert_video", "delete_video"}:
                     video_id = change["video_id"]
+                    series = load_series(series_id) if action == "upsert_video" else None
                     video = next((item for item in series.videos if item.id == video_id), None) if series else None
                     assets = _load_video_assets(self._workspace, series_id, video_id) if video and action == "upsert_video" else None
                     signature = _build_video_signature(self._workspace, series, video, assets=assets) if assets is not None else None
@@ -232,7 +240,7 @@ class SeriesRetrievalService:
                     else:
                         signatures.pop(series_id, None)
                 elif action in {"refresh_series", "delete_series"}:
-                    target_series = self._workspace.get_series(series_id) if action == "refresh_series" else None
+                    target_series = load_series(series_id) if action == "refresh_series" else None
                     signature, documents = (
                         _series_signature_and_documents(self._workspace, target_series)
                         if target_series is not None else ((), [])
