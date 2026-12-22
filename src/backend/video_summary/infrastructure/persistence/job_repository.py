@@ -920,19 +920,17 @@ class SqlJobRepository:
         )
 
     def events(self, job_id: str, *, after_sequence: int, workspace_id: str | None = None) -> list[JobEventSnapshot]:
+        # 事件与任务开始时间一次连接取回，避免先为同一个 job 单独读一次任务行。
+        statement = (
+            select(JobEvent, Job.started_at)
+            .join(Job, Job.id == JobEvent.job_id)
+            .where(JobEvent.job_id == job_id, JobEvent.sequence > after_sequence)
+        )
+        if workspace_id is not None:
+            statement = statement.where(Job.workspace_id == workspace_id)
         with self._session_factory() as session:
-            job_statement = select(Job).where(Job.id == job_id)
-            if workspace_id is not None:
-                job_statement = job_statement.where(Job.workspace_id == workspace_id)
-            status = session.scalar(job_statement)
-            if status is None:
-                return []
-            rows = session.scalars(
-                select(JobEvent)
-                .where(JobEvent.job_id == job_id, JobEvent.sequence > after_sequence)
-                .order_by(JobEvent.sequence)
-            ).all()
-        return [_event_snapshot(row, started_at=status.started_at) for row in rows]
+            rows = session.execute(statement.order_by(JobEvent.sequence)).all()
+        return [_event_snapshot(event, started_at=started_at) for event, started_at in rows]
 
     def events_for_jobs(self, job_ids: list[str], *, after_sequence: int = 0, workspace_id: str | None = None) -> dict[str, list[JobEventSnapshot]]:
         """一次查询取回多个任务的事件，用于系列批量的进度轮询。"""
