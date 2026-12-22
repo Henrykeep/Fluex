@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, literal_column, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.models import OutboxEvent
@@ -63,24 +63,30 @@ class SqlOutboxRepository:
         if (workspace_id is not None and not workspace_id.strip()) or not worker_id.strip() or lease_seconds < 1 or max_attempts < 1 or limit < 1:
             raise ValueError("workspace_id, worker_id, and positive lease_seconds, max_attempts, and limit are required.")
         with self._sessions.begin() as session:
-            now = _database_now(session)
-            expired_before = now - timedelta(seconds=lease_seconds)
-            events = session.scalars(
-                select(OutboxEvent)
+            # 领取语句内嵌数据库时钟：可用时间与租约过期判断共用同一语句的 now()，
+            # 空闲轮询由 2 条语句（单独取时钟 + 领取）降为 1 条。
+            rows = session.execute(
+                select(OutboxEvent, func.now())
                 .where(
                     (OutboxEvent.workspace_id == workspace_id) if workspace_id is not None else True,
                     OutboxEvent.delivered_at.is_(None),
                     OutboxEvent.dead_lettered_at.is_(None),
                     OutboxEvent.attempt_count < max_attempts,
-                    OutboxEvent.available_at <= now,
-                    (OutboxEvent.claimed_at.is_(None) | (OutboxEvent.claimed_at < expired_before)),
+                    OutboxEvent.available_at <= func.now(),
+                    (
+                        OutboxEvent.claimed_at.is_(None)
+                        | (
+                            OutboxEvent.claimed_at
+                            < func.timestampadd(literal_column("SECOND"), -lease_seconds, func.now())
+                        )
+                    ),
                 )
                 .order_by(OutboxEvent.occurred_at, OutboxEvent.id)
                 .with_for_update(skip_locked=True)
                 .limit(limit)
             ).all()
             claimed: list[ClaimedOutboxEvent] = []
-            for event in events:
+            for event, now in rows:
                 token = secrets.token_urlsafe(32)
                 event.claimed_at = now
                 event.claim_token = token
