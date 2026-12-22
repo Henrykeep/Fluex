@@ -581,8 +581,10 @@ class SqlJobRepository:
         child = Job.__table__.alias("batch_child")
         finalized: list[tuple[str, str]] = []
         with self._session_factory.begin() as session:
-            parents = session.scalars(
-                select(Job).where(
+            # 父任务扫描语句内嵌数据库时钟：没有待收尾批次时不再单独读一次 now()，
+            # 有批次时收尾时间戳与扫描共用同一语句时钟。
+            rows = session.execute(
+                select(Job, func.now()).where(
                     Job.operation == "generate_series_batch",
                     Job.status.in_(("waiting_children", "cancelling")),
                     Job.lease_token.is_(None),
@@ -591,8 +593,7 @@ class SqlJobRepository:
                         child.c.status.not_in(terminal)).exists(),
                 ).order_by(Job.created_at).limit(limit).with_for_update(skip_locked=True)
             ).all()
-            now = _database_now(session)
-            for parent in parents:
+            for parent, now in rows:
                 children = session.scalars(
                     select(Job).where(Job.parent_job_id == parent.id).with_for_update()
                 ).all()
