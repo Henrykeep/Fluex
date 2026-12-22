@@ -1063,7 +1063,7 @@ def generate_series_summaries(
     """提交系列父 Job，由 Worker 创建每个视频的持久子 Job。"""
     processing_mode = "summary" if request is None else request.processing_mode
     try:
-        series = next((item for item in container.list_video_library.run().series if item.id == series_id), None)
+        series = container.linked_series_workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         pending = [

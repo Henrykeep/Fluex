@@ -200,6 +200,9 @@ def _build_container():
     linked_workspace.get_video_card.side_effect = (
         lambda series_id, video_id: cards.get(video_id) if series_id == "series-1" else None
     )
+    linked_workspace.get_series.side_effect = (
+        lambda series_id: library.series[0] if series_id == "series-1" else None
+    )
     return make_api_container(services=make_workspace_services(
         list_video_library=ListVideoLibrary(reader), get_video_source=GetVideoSource(reader),
         linked_series_workspace=linked_workspace,

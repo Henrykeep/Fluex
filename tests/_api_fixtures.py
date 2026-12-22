@@ -71,7 +71,7 @@ def make_workspace_services(*, workspace_id="workspace-1", **overrides) -> scope
         rag_model_manager=mock_service(scope_types.RagModelManager),
         # Default to "no such video" so endpoints that require an existing video
         # keep returning 404 unless a test configures the card explicitly.
-        linked_series_workspace=mock_service(scope_types.SqlVideoWorkspace, get_video_card=None),
+        linked_series_workspace=mock_service(scope_types.SqlVideoWorkspace, get_video_card=None, get_series=None),
         workspace_index_invalidator=mock_service(scope_types._WorkspaceIndexInvalidator),
         get_agent_graph_service=lambda: mock_service(scope_types.AgentGraphService),
         get_agent_context_usage=lambda: mock_service(scope_types.AgentContextBudgetService),
