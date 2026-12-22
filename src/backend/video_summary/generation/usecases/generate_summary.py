@@ -29,6 +29,7 @@ import logging
 import math
 from pathlib import Path
 import shutil
+import time
 from uuid import uuid4
 
 from backend.core.errors import TemporaryServiceError, UserVisibleError
@@ -375,14 +376,20 @@ class GenerateVideoSummary:
 
                     if progress_reporter is not None:
                         progress_reporter.update("transcribe", 20.0, "正在识别视频中的讲话，转换为文字")
+                    report_transcribe_progress = (
+                        None
+                        if progress_reporter is None
+                        else _ThrottledTranscribeProgress(progress_reporter, cancellation)
+                    )
                     transcript = await asyncio.to_thread(
                         self._transcriber.transcribe,
                         audio_path,
                         transcript_stem,
-                        None
-                        if progress_reporter is None
-                        else lambda ratio: _handle_transcribe_progress(progress_reporter, ratio),
+                        report_transcribe_progress,
                     )
+                    if report_transcribe_progress is not None:
+                        # 真实 ASR 的收尾回调常是 0.99 而非严格 1.0，离开转写前补报最后一次进度。
+                        report_transcribe_progress.flush()
                     _raise_if_cancelled(progress_reporter, cancellation)
                     await asyncio.to_thread(
                         stage_cache.store_transcript,
@@ -871,21 +878,66 @@ _TEMPORARY_LLM_ERROR_TYPES = frozenset({
 })
 
 
-def _handle_transcribe_progress(progress_reporter: ProgressReporter, ratio: float) -> None:
-    """把转写器的内部 0.0-1.0 进度比换算成对外的 20%-75% 区间。
+class _ThrottledTranscribeProgress:
+    """转写段回调：取消检查走内存上下文，进度事件按秒节流。
 
-    先做一次取消检查，再以 `20.0 + ratio * 55.0` 的线性映射推进进度。
-
-    Args:
-        progress_reporter: 进度上报端口。
-        ratio: 转写器内部进度（0.0-1.0）；会被夹紧后参与换算。
+    faster-whisper 每解码一段就回调一次，每个回调原先都会查一次取消状态并写一条
+    进度事件（数条 SQL）。取消信号已由镜像协程同步到 `cancellation`，逐段再查库
+    没有额外价值；进度写入降为每秒最多一次（完成时仍立即上报），既保留秒级进度
+    刷新，也避免长视频转写阶段的上千次数据库写入。转写结束时由调用方 `flush()`
+    补报节流周期内的最后一段，避免真实 ASR 的收尾回调（如 0.9987）被丢掉。
     """
-    _raise_if_cancelled(progress_reporter)
-    progress_reporter.update(
-        "transcribe",
-        20.0 + max(0.0, min(1.0, ratio)) * 55.0,
-        "正在识别视频中的讲话，转换为文字",
-    )
+
+    def __init__(
+        self,
+        progress_reporter: ProgressReporter,
+        cancellation: GenerationCancellationContext | None,
+        *,
+        interval_seconds: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._reporter = progress_reporter
+        self._cancellation = cancellation
+        self._interval = interval_seconds
+        self._clock = clock
+        self._last_report: float | None = None
+        self._pending_ratio: float | None = None
+
+    def __call__(self, ratio: float) -> None:
+        self._raise_if_cancel_requested()
+        clamped = max(0.0, min(1.0, ratio))
+        now = self._clock()
+        if self._last_report is not None and now - self._last_report < self._interval and clamped < 1.0:
+            # 记下本周期内的最新进度，转写结束时补报。
+            self._pending_ratio = clamped
+            return
+        self._last_report = now
+        self._pending_ratio = None
+        self._report(clamped)
+
+    def flush(self) -> None:
+        """转写结束时补报节流期间的最后一段进度；取消已请求时不再写入。"""
+
+        self._raise_if_cancel_requested()
+        if self._pending_ratio is None:
+            return
+        ratio = self._pending_ratio
+        self._pending_ratio = None
+        self._report(ratio)
+
+    def _raise_if_cancel_requested(self) -> None:
+        if self._cancellation is None:
+            # 没有取消上下文时保留原兜底：每次回调都向 reporter 查询取消状态。
+            _raise_if_cancelled(self._reporter)
+        elif self._cancellation.cancel_requested:
+            raise GenerateCancelledError("生成已取消")
+
+    def _report(self, ratio: float) -> None:
+        self._reporter.update(
+            "transcribe",
+            20.0 + ratio * 55.0,
+            "正在识别视频中的讲话，转换为文字",
+        )
 
 
 async def _mirror_progress_cancellation(
