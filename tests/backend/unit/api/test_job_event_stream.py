@@ -38,6 +38,14 @@ def test_stream_yields_completion_with_the_terminal_status_in_one_read():
     assert repository.events_with_status.call_args_list[-1].kwargs["after_sequence"] == 1
 
 
+def test_stream_closes_without_chunks_when_a_terminal_status_is_already_at_the_cursor():
+    repository = Mock()
+    repository.get.return_value = job_snapshot(id="job-1", status="succeeded")
+    repository.events_with_status.return_value = ("succeeded", [])
+
+    assert _collect(repository) == []
+
+
 def test_stream_stops_when_the_job_disappears_mid_stream():
     repository = Mock()
     repository.get.return_value = job_snapshot(id="job-1", status="running")
