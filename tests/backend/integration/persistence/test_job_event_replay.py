@@ -90,6 +90,10 @@ def test_events_reads_the_job_and_history_in_one_statement(stored_video, mysql_s
     assert len([item for item in statements if item.lstrip().upper().startswith("SELECT")]) == 1
     assert repository.events("missing", after_sequence=0,
         workspace_id=workspace.workspace_id) == []
+    other_workspace = SqlControlPlaneRepository(mysql_sessions).create_workspace(
+        owner_scope_id=f"other-{new_ulid()}", title="Other")
+    assert repository.events(submitted.id, after_sequence=0,
+        workspace_id=other_workspace) == []
 
 
 def test_events_with_status_matches_events_in_one_read(stored_video, mysql_sessions):
