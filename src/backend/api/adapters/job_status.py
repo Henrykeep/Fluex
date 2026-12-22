@@ -2,12 +2,18 @@
 
 
 def durable_status(repository, *, workspace_id: str, resource_id: str, operations: tuple[str, ...], batch: bool = False, job_id: str | None = None):
-    job = repository.get(job_id, workspace_id=workspace_id) if job_id is not None else repository.latest_for_resource(workspace_id=workspace_id, resource_id=resource_id, operations=operations)
+    children = []
+    if batch and job_id is not None:
+        # 批量进度一次取回父任务与子任务，避免同一轮询里两次查询。
+        job, children = repository.get_with_children(job_id, workspace_id=workspace_id)
+    else:
+        job = repository.get(job_id, workspace_id=workspace_id) if job_id is not None else repository.latest_for_resource(workspace_id=workspace_id, resource_id=resource_id, operations=operations)
     if job_id is not None and (job is None or job.resource_id != resource_id or job.operation not in operations):
         raise LookupError("generation job not found")
     if job is None:
         return {"status": "idle", "progress": None, "detail": None, "job_id": None}
-    children = repository.children(job.id, workspace_id=workspace_id) if batch else []
+    if batch and job_id is None:
+        children = repository.children(job.id, workspace_id=workspace_id)
     terminal = {"succeeded", "failed", "cancelled"}
     status = "running" if batch and job.status == "waiting_children" else job.status
     finished = sum(child.status in terminal for child in children)

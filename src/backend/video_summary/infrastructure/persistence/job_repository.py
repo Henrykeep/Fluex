@@ -10,7 +10,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import (
@@ -300,6 +300,19 @@ class SqlJobRepository:
             jobs = session.scalars(select(Job).where(Job.parent_job_id == job_id,
                 Job.workspace_id == workspace_id).order_by(Job.created_at, Job.id)).all()
             return [_snapshot(job) for job in jobs]
+
+    def get_with_children(self, job_id: str, *, workspace_id: str) -> tuple[JobSnapshot | None, list[JobSnapshot]]:
+        """一次读取任务与其直接子任务，用于系列批量的进度轮询。"""
+        with self._session_factory() as session:
+            jobs = session.scalars(
+                select(Job)
+                .where(Job.workspace_id == workspace_id, or_(Job.id == job_id, Job.parent_job_id == job_id))
+                .order_by(Job.created_at, Job.id)
+            ).all()
+        parent = next((job for job in jobs if job.id == job_id), None)
+        if parent is None:
+            return None, []
+        return _snapshot(parent), [_snapshot(job) for job in jobs if job.parent_job_id == job_id]
 
     def claim(
         self,
