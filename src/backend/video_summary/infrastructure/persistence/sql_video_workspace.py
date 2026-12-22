@@ -604,8 +604,16 @@ class SqlVideoWorkspace:
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             session.execute(text("DELETE FROM ai_summary_visual_evidence WHERE video_id=:video"), {"video": video_id})
-            for ordinal, frame in enumerate(frames):
-                session.execute(text("INSERT INTO ai_summary_visual_evidence (id,video_id,ordinal,timestamp_ms,text) VALUES (:id,:video,:ordinal,:timestamp,:text)"), {"id": new_ulid(), "video": video_id, "ordinal": ordinal, "timestamp": round(frame.timestamp_seconds * 1000), "text": frame.text})
+            if frames:
+                # 一次 executemany 写入全部截图证据，避免每帧一次数据库往返。
+                session.execute(
+                    text("INSERT INTO ai_summary_visual_evidence (id,video_id,ordinal,timestamp_ms,text) VALUES (:id,:video,:ordinal,:timestamp,:text)"),
+                    [
+                        {"id": new_ulid(), "video": video_id, "ordinal": ordinal,
+                         "timestamp": round(frame.timestamp_seconds * 1000), "text": frame.text}
+                        for ordinal, frame in enumerate(frames)
+                    ],
+                )
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
 
     def save_video_mindmap(self, series_id: str, video_id: str, *, mindmap: dict[str, Any]) -> None:
