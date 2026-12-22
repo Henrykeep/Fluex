@@ -880,13 +880,20 @@ class SqlVideoWorkspace:
                 session.execute(text("INSERT INTO series (id,workspace_id,title,position,source_kind,external_source_url,row_version,created_at,updated_at) VALUES (:id,:workspace,:title,:position,'linked',:url,1,NOW(),NOW())"), {"id": persisted.series_id, "workspace": workspace_id, "title": persisted.title, "position": position, "url": persisted.source_url})
             else:
                 session.execute(text("UPDATE series SET title=:title,external_source_url=:url,updated_at=NOW() WHERE id=:id AND workspace_id=:workspace"), {"id": persisted.series_id, "title": persisted.title, "url": persisted.source_url, "workspace": workspace_id})
+            external_ids = [item.video_id for item in persisted.videos]
+            existing_videos: dict[str, Any] = {}
+            if external_ids:
+                # 一次取回本系列下所有已存在的链接视频，避免每个视频一次查询。
+                rows = session.execute(
+                    text("""SELECT v.id,v.deleted_at,v.external_source_id FROM videos v JOIN series s ON s.id=v.series_id
+                        WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.external_source_id IN :externals
+                        ORDER BY v.id""").bindparams(bindparam("externals", expanding=True)),
+                    {"series": persisted.series_id, "workspace": workspace_id, "externals": external_ids},
+                ).mappings().all()
+                for row in rows:
+                    existing_videos.setdefault(row["external_source_id"], row)
             for item in persisted.videos:
-                external_source_id = item.video_id
-                existing_video = session.execute(
-                text("""SELECT v.id,v.deleted_at FROM videos v JOIN series s ON s.id=v.series_id
-                    WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.external_source_id=:external"""),
-                    {"series": persisted.series_id, "workspace": workspace_id, "external": external_source_id},
-                ).mappings().first()
+                existing_video = existing_videos.get(item.video_id)
                 if existing_video is None:
                     session.add(
                         Video(
@@ -894,7 +901,7 @@ class SqlVideoWorkspace:
                             series_id=persisted.series_id,
                             title=item.title,
                             source_kind=item.provider,
-                            external_source_id=external_source_id,
+                            external_source_id=item.video_id,
                             duration_ms=item.duration_seconds * 1000,
                         )
                     )
