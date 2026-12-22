@@ -26,6 +26,9 @@ class _SubmitOnlyJobRepository:
     def active_for_resource(self, **_kwargs):
         return None
 
+    def active_for_resources(self, **_kwargs):
+        return set()
+
 
 def _series() -> LibrarySeriesDTO:
     return LibrarySeriesDTO(

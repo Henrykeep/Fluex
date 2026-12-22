@@ -95,6 +95,29 @@ class GenerationStatusApiTests(unittest.TestCase):
         self.assertEqual(repository.calls[0]["resource_id"], "series-1")
         self.assertEqual(repository.calls[0]["request_payload"]["series_id"], "series-1")
 
+    def test_series_generate_checks_video_conflicts_in_one_batch_query(self) -> None:
+        container = _build_container()
+        repository = _FakeJobRepository()
+        container = replace(container, job_repository=repository)
+
+        response = TestClient(create_app(container)).post("/api/series/series-1/generate")
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(repository.active_batch_calls, [{
+            "workspace_id": "workspace-1",
+            "resource_ids": ["video-1", "video-2"],
+            "operations": ("generate_summary", "generate_transcript", "process_agent_video"),
+        }])
+        self.assertEqual(repository.active_resource_calls, [])
+
+    def test_series_generate_returns_404_for_a_missing_series(self) -> None:
+        container = _build_container()
+        container = replace(container, job_repository=_FakeJobRepository())
+
+        response = TestClient(create_app(container)).post("/api/series/missing/generate")
+
+        self.assertEqual(response.status_code, 404)
+
     def test_series_missing_media_is_rejected_before_submission(self) -> None:
         container = _build_container()
         repository = _FakeJobRepository()
@@ -212,6 +235,8 @@ def _build_container():
 class _FakeJobRepository:
     def __init__(self, conflict: bool = False, active_video: bool = False) -> None:
         self.calls: list[dict[str, object]] = []
+        self.active_batch_calls: list[dict[str, object]] = []
+        self.active_resource_calls: list[dict[str, object]] = []
         self.conflict = conflict
         self.active_video = active_video
 
@@ -224,11 +249,28 @@ class _FakeJobRepository:
         return SubmittedJob(id="job-1", created=True, status="queued")
 
     def active_for_resource(self, **kwargs):
+        self.active_resource_calls.append(kwargs)
         if self.active_video and kwargs["resource_id"] in {"video-1", "video-2"}:
             return job_snapshot(id="active-video")
         if not self.conflict:
             return None
         return job_snapshot(id="job-existing")
+
+    def active_for_resources(self, *, workspace_id, resource_ids, operations):
+        self.active_batch_calls.append({
+            "workspace_id": workspace_id,
+            "resource_ids": list(resource_ids),
+            "operations": tuple(operations),
+        })
+        if self.active_video:
+            return {
+                (resource_id, operation)
+                for resource_id in resource_ids if resource_id in {"video-1", "video-2"}
+                for operation in operations
+            }
+        if not self.conflict:
+            return set()
+        return {(resource_id, operation) for resource_id in resource_ids for operation in operations}
 
     def request_cancel_series_generation(self, **_kwargs):
         return [

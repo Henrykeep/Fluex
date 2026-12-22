@@ -1070,17 +1070,16 @@ def generate_series_summaries(
             video for video in series.videos
             if (not video.has_transcript if processing_mode == "transcript" else not video.processed)
         ]
+        video_operations = ("generate_summary", "generate_transcript", "process_agent_video")
+        active_pairs = job_repository.active_for_resources(
+            workspace_id=container.workspace_id,
+            resource_ids=[video.id for video in pending],
+            operations=video_operations,
+        )
         for video in pending:
             if not (video.is_linked or video.status == "linked") and container.get_video_source.run(series_id, video.id) is None:
                 raise HTTPException(status_code=409, detail=f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")
-            if any(
-                job_repository.active_for_resource(
-                    workspace_id=container.workspace_id,
-                    resource_id=video.id,
-                    operation=operation,
-                ) is not None
-                for operation in ("generate_summary", "generate_transcript", "process_agent_video")
-            ):
+            if any((video.id, operation) in active_pairs for operation in video_operations):
                 raise ControlPlaneConflictError(f"video '{video.id}' already has an active generation task")
         submitted = job_repository.submit(
             workspace_id=container.workspace_id,

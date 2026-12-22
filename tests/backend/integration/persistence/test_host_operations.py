@@ -158,6 +158,30 @@ def test_series_parent_waits_for_children_then_has_one_terminal_outcome(stored_v
     assert len(repository.events(parent_id, after_sequence=0, workspace_id=workspace.workspace_id)) == events
 
 
+def test_active_for_resources_reports_only_active_matching_pairs(stored_video, mysql_sessions):
+    workspace, _, _ = stored_video
+    repository = SqlJobRepository(mysql_sessions)
+    with mysql_sessions.begin() as session:
+        for resource_id, operation, status in (
+            ('video-a', 'generate_summary', 'queued'),
+            ('video-b', 'generate_transcript', 'waiting_children'),
+            ('video-a', 'process_agent_video', 'succeeded'),
+            ('video-c', 'generate_summary', 'cancelling'),
+        ):
+            session.add(Job(id=new_ulid(), workspace_id=workspace.workspace_id, resource_type='video',
+                resource_id=resource_id, operation=operation, status=status, request_payload={}))
+
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id,
+        resource_ids=['video-a', 'video-b', 'missing'],
+        operations=('generate_summary', 'generate_transcript', 'process_agent_video'),
+    ) == {('video-a', 'generate_summary'), ('video-b', 'generate_transcript')}
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id, resource_ids=[], operations=('generate_summary',)) == set()
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id, resource_ids=['video-a'], operations=()) == set()
+
+
 def test_series_cancellation_stays_pending_until_children_are_terminal(stored_video, mysql_sessions):
     workspace, series_id, video_id = stored_video
     repository = SqlJobRepository(mysql_sessions)

@@ -28,6 +28,9 @@ from backend.video_summary.infrastructure.persistence.execution_context import J
 from backend.video_summary.infrastructure.persistence.job_queue import estimate_seconds
 
 
+_ACTIVE_JOB_STATUSES = ("queued", "retrying", "running", "cancelling", "waiting_children")
+
+
 @dataclass(frozen=True)
 class JobSnapshot:
     id: str
@@ -849,12 +852,33 @@ class SqlJobRepository:
                     Job.workspace_id == workspace_id,
                     Job.resource_id == resource_id,
                     Job.operation == operation,
-                    Job.status.in_(("queued", "retrying", "running", "cancelling", "waiting_children")),
+                    Job.status.in_(_ACTIVE_JOB_STATUSES),
                 )
                 .order_by(Job.created_at.desc())
                 .limit(1)
             )
             return _snapshot(job) if job is not None else None
+
+    def active_for_resources(
+        self,
+        *,
+        workspace_id: str,
+        resource_ids: list[str],
+        operations: tuple[str, ...],
+    ) -> set[tuple[str, str]]:
+        """Return the (resource_id, operation) pairs that already have an active job."""
+        if not resource_ids or not operations:
+            return set()
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(Job.resource_id, Job.operation).where(
+                    Job.workspace_id == workspace_id,
+                    Job.resource_id.in_(resource_ids),
+                    Job.operation.in_(operations),
+                    Job.status.in_(_ACTIVE_JOB_STATUSES),
+                )
+            ).all()
+            return {(row.resource_id, row.operation) for row in rows}
 
     def _request_cancel_locked(self, session: Session, job: Job, now: datetime) -> JobSnapshot:
         if job.status in {"succeeded", "failed", "cancelled"}:
