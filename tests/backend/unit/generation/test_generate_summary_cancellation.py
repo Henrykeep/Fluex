@@ -287,6 +287,34 @@ class GenerateVideoSummaryCancellationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((output_dir / "summary.json").exists())
 
 
+class CancelMirrorPollingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mirror_polls_reporter_every_quarter_second(self) -> None:
+        from backend.video_summary.generation.usecases import generate_summary
+
+        class Reporter:
+            cancelled = False
+
+            def is_cancel_requested(self) -> bool:
+                return self.cancelled
+
+        cancellation = GenerationCancellationContext("job-1")
+        reporter = Reporter()
+        intervals: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def fake_sleep(seconds: float) -> None:
+            intervals.append(seconds)
+            if len(intervals) == 3:
+                reporter.cancelled = True
+            await real_sleep(0)
+
+        with patch.object(generate_summary.asyncio, "sleep", new=fake_sleep):
+            await generate_summary._mirror_progress_cancellation(reporter, cancellation)
+
+        self.assertEqual(intervals, [0.25, 0.25, 0.25])
+        self.assertTrue(cancellation.cancel_requested)
+
+
 async def _fake_to_thread(func, *args, **kwargs):
     return func(*args, **kwargs)
 

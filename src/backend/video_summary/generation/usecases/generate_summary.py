@@ -894,14 +894,15 @@ async def _mirror_progress_cancellation(
 ) -> None:
     """把 `progress_reporter` 的取消信号镜像到 `cancellation` 上下文。
 
-    每 50ms 轮询一次 reporter；一旦 reporter 报告取消，立即调用
-    `cancellation.request_cancel()` 并退出协程。
+    每 250ms 轮询一次 reporter。SQL reporter 每次检查都是一次数据库查询，
+    50ms 的间隔会让每个运行中的任务每秒查询 20 次；放宽到 250ms 后取消仍在
+    一个轮询周期内生效，数据库查询降为每秒 4 次。
     """
     while not cancellation.cancel_requested:
         if progress_reporter.is_cancel_requested():
             cancellation.request_cancel()
             return
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.25)
 
 
 def _raise_if_cancelled(
