@@ -42,3 +42,35 @@ def test_series_progress_stream_reuses_the_precheck_snapshot_as_first_frame():
     assert repository.gets == ["job"]
     assert repository.children_queries == 1
     assert repository.history_queries == 1
+
+
+def test_series_progress_stream_rereads_after_a_running_frame():
+    now = datetime.now(timezone.utc)
+    def job(status):
+        return Item(id="job", resource_id="series", operation="generate_series_batch",
+            status=status, cancel_requested=False, failure_detail=None, started_at=now)
+    class Repository:
+        def __init__(self):
+            self.jobs = [job("running"), job("succeeded")]
+            self.gets = []
+        def get(self, job_id, *, workspace_id):
+            self.gets.append(job_id)
+            return self.jobs[min(len(self.gets) - 1, len(self.jobs) - 1)]
+        def children(self, *args, **kwargs):
+            return []
+        def events(self, job_id, **kwargs):
+            return []
+    repository = Repository()
+    container = Item(workspace_id="workspace")
+
+    async def run():
+        response = await stream_series_generation_progress("series", container, repository, job_id="job")
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(run())
+
+    # 非终态首帧之后仍会重新读取，把 running -> succeeded 的后续帧推给客户端。
+    assert len(chunks) == 2
+    assert '"status": "running"' in chunks[0]
+    assert '"status": "succeeded"' in chunks[1]
+    assert repository.gets == ["job", "job"]
