@@ -665,9 +665,15 @@ class SqlJobRepository:
             raise ValueError("Invalid task pagination.")
         query = self._jobs_query(workspace_id, actor_id, status, operation, user_tasks)
         with self._session_factory() as session:
-            total = session.scalar(select(func.count()).select_from(query.subquery()))
-            rows = session.scalars(query.order_by(Job.created_at.desc(), Job.id.desc()).offset(offset).limit(limit)).all()
-            return {"total": total, "items": [_snapshot(row) for row in rows]}
+            rows = session.execute(
+                query.add_columns(func.count().over().label("total_count"))
+                .order_by(Job.created_at.desc(), Job.id.desc()).offset(offset).limit(limit)
+            ).all()
+            if not rows:
+                # 空页（例如 offset 越界）时窗口计数没有行可依附，回退为单独计数。
+                total = session.scalar(select(func.count()).select_from(query.subquery()))
+                return {"total": total, "items": []}
+            return {"total": rows[0][1], "items": [_snapshot(row[0]) for row in rows]}
 
     def job_statistics(self, *, workspace_id=None, actor_id=None, user_tasks=True):
         query = self._jobs_query(workspace_id, actor_id, None, None, user_tasks).subquery()
