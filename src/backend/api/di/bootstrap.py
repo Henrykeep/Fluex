@@ -18,7 +18,7 @@ from backend.video_summary.infrastructure.config.user_preferences import load_ef
 from backend.core.metering import ResourceBudget
 from backend.core.chat_queue import SqlChatQueue
 from backend.video_summary.generation.errors import MediaSourceUnavailableError
-from backend.video_summary.generation.ports import ThrottledProgressReporter
+from backend.video_summary.generation.progress_throttle import ThrottledProgressReporter
 from backend.api.adapters.agent_runtime_provider import LazyAgentRuntimeProvider
 from backend.api.adapters.linked_video_downloader import ProviderLinkedVideoDownloader
 from backend.api.di.workspace_services import WorkspaceServices

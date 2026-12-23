@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from backend.video_summary.generation.ports import ThrottledProgressReporter
+from backend.video_summary.generation.progress_throttle import ThrottledProgressReporter
 
 
 class _Reporter:
