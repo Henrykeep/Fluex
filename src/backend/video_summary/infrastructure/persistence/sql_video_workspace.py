@@ -156,19 +156,16 @@ class SqlVideoWorkspace:
             series = session.execute(text("""SELECT s.id,s.title,s.source_kind,s.external_source_url,m.payload AS linked_payload
                 FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
                 WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 ORDER BY s.position,s.created_at"""), {"workspace": self._workspace_id}).mappings().all()
-            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id
+            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id AND a.kind='cover'
+                    ORDER BY a.created_at DESC LIMIT 1) AS cover_sha,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id
+                    AND a.kind='screenshot' AND a.blob_key LIKE :first ORDER BY a.created_at LIMIT 1) AS screenshot_sha
                 FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
                 LEFT JOIN summaries su ON su.video_id=v.id
-                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL ORDER BY v.created_at"""), {"workspace": self._workspace_id}).mappings().all()
-            # A stored platform cover wins; otherwise the first chapter screenshot stands in.
-            covers: dict[str, tuple[str, str]] = {}
-            for row in session.execute(text("""SELECT a.video_id,a.kind,a.sha256 FROM artifacts a
-                WHERE a.workspace_id=:workspace AND (a.kind='cover' OR (a.kind='screenshot' AND a.blob_key LIKE :first))
-                ORDER BY a.created_at"""), {"workspace": self._workspace_id, "first": "%/chapter-01.jpg"}).mappings():
-                if row["kind"] == "cover" or row["video_id"] not in covers:
-                    covers[row["video_id"]] = (row["kind"], row["sha256"])
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL ORDER BY v.created_at"""), {"workspace": self._workspace_id, "first": "%/chapter-01.jpg"}).mappings().all()
         by_series: dict[str, list[LibraryVideoCardDTO]] = {row["id"]: [] for row in series}
         linked_videos: dict[tuple[str, str], LinkedVideo] = {}
         for row in series:
@@ -176,9 +173,8 @@ class SqlVideoWorkspace:
                 linked_videos[(row["id"], source.video_id)] = source
         for video in videos:
             source = linked_videos.get((video["series_id"], video["external_source_id"]))
-            cover = covers.get(video["id"])
             by_series.setdefault(video["series_id"], []).append(
-                _library_video_card(video, source, cover[1] if cover is not None else None)
+                _library_video_card(video, source, video["cover_sha"] or video["screenshot_sha"])
             )
         return [
             LibrarySeriesDTO(
@@ -224,28 +220,25 @@ class SqlVideoWorkspace:
                 AND s.id=:series"""), {"workspace": self._workspace_id, "series": series_id}).mappings().first()
             if series is None:
                 return None
-            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id
+            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id AND a.kind='cover'
+                    ORDER BY a.created_at DESC LIMIT 1) AS cover_sha,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id
+                    AND a.kind='screenshot' AND a.blob_key LIKE :first ORDER BY a.created_at LIMIT 1) AS screenshot_sha
                 FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
                 LEFT JOIN summaries su ON su.video_id=v.id
                 WHERE v.series_id=:series AND s.workspace_id=:workspace
                 AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL
-                ORDER BY v.created_at"""), {"workspace": self._workspace_id, "series": series_id}).mappings().all()
-            covers: dict[str, tuple[str, str]] = {}
-            for row in session.execute(text("""SELECT a.video_id,a.kind,a.sha256 FROM artifacts a JOIN videos v ON v.id=a.video_id
-                WHERE a.workspace_id=:workspace AND v.series_id=:series
-                AND (a.kind='cover' OR (a.kind='screenshot' AND a.blob_key LIKE :first))
-                ORDER BY a.created_at"""), {"workspace": self._workspace_id, "series": series_id,
-                "first": "%/chapter-01.jpg"}).mappings():
-                if row["kind"] == "cover" or row["video_id"] not in covers:
-                    covers[row["video_id"]] = (row["kind"], row["sha256"])
+                ORDER BY v.created_at"""), {"workspace": self._workspace_id, "series": series_id,
+                "first": "%/chapter-01.jpg"}).mappings().all()
         linked_videos = _linked_video_sources(series["linked_payload"])
         return LibrarySeriesDTO(
             id=series["id"],
             title=series["title"],
             videos=[_library_video_card(video, linked_videos.get(video["external_source_id"]),
-                covers[video["id"]][1] if video["id"] in covers else None) for video in videos],
+                video["cover_sha"] or video["screenshot_sha"]) for video in videos],
             is_linked=series["source_kind"] == "linked",
             is_agent_managed=bool(_json_object(series["linked_payload"]).get("is_agent_managed")) if series["linked_payload"] is not None else False,
             source_url=series["external_source_url"] or "",
