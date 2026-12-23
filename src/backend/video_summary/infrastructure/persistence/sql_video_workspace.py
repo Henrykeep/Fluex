@@ -497,10 +497,14 @@ class SqlVideoWorkspace:
         for row in rows:
             self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
 
+    def _summary_row(self, session: Session, *, series_id: str, video_id: str) -> Any:
+        """Read the summary row and content version without touching transcript segments."""
+        return session.execute(text("""SELECT su.title, su.payload,v.content_version FROM summaries su JOIN videos v ON v.id=su.video_id
+            JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         with self._sessions() as session:
-            row = session.execute(text("""SELECT su.title, su.payload,v.content_version FROM summaries su JOIN videos v ON v.id=su.video_id
-                JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+            row = self._summary_row(session, series_id=series_id, video_id=video_id)
             segments = session.execute(
                 text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"),
                 {"video": video_id},
@@ -552,14 +556,17 @@ class SqlVideoWorkspace:
         return VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"], duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None), segments=[TranscriptSegmentDTO(start_seconds=row["start_ms"] / 1000, end_seconds=row["end_ms"] / 1000, text=row["text"]) for row in segments])
 
     def get_video_chapter_cards(self, series_id: str, video_id: str) -> VideoChapterCardsDTO | None:
-        summary = self.get_video_summary(series_id, video_id)
-        if summary is None:
+        """Read chapter cards without loading the transcript, which cards never use."""
+        with self._sessions() as session:
+            row = self._summary_row(session, series_id=series_id, video_id=video_id)
+        if row is None:
             return None
+        observe_video_version(video_id, row["content_version"])
         cards: list[ChapterCardDTO] = []
-        for item in _chapters_from_summary(summary.summary):
+        for item in _chapters_from_summary(_json_object(row["payload"])):
             payload = item["payload"]
             cards.append(ChapterCardDTO(id=str(payload.get("id") or new_ulid()), title=item["title"], summary=item["body"], key_points=[str(value) for value in payload.get("key_points", []) if isinstance(value, str)], start_seconds=(item["start_ms"] / 1000 if item["start_ms"] is not None else None), end_seconds=(item["end_ms"] / 1000 if item["end_ms"] is not None else None), kind=str(payload.get("kind") or "chapter")))
-        return VideoChapterCardsDTO(series_id=series_id, video_id=video_id, title=summary.title, cards=cards)
+        return VideoChapterCardsDTO(series_id=series_id, video_id=video_id, title=row["title"], cards=cards)
 
     def get_video_ai_summary(self, series_id: str, video_id: str) -> VideoAiSummaryDTO | None:
         with self._sessions() as session:
