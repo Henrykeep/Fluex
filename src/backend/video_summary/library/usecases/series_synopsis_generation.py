@@ -41,7 +41,7 @@ def build_series_catalog_payload(
 
     videos: list[dict[str, object]] = []
     for video in series.videos:
-        summary = workspace.get_video_summary(series_id, video.id)
+        summary = workspace.get_video_summary_context(series_id, video.id)
         if summary is None:
             videos.append(
                 {

@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from backend.video_summary.library.models import LibrarySeriesDTO, LibraryVideoCardDTO
+from backend.video_summary.library.models import LibrarySeriesDTO, LibraryVideoCardDTO, VideoSummaryDTO
 from backend.video_summary.library.usecases.series_mindmap_generation import GenerateSeriesMindmapFromLibrary
 from backend.video_summary.library.usecases.series_synopsis_generation import build_series_catalog_payload
 from backend.video_summary.library.usecases.study_plan import GenerateStudyPlan
@@ -24,6 +24,9 @@ class _SingleSeriesWorkspace:
         raise AssertionError("single-series lookups must not scan the workspace")
 
     def get_video_summary(self, series_id, video_id):
+        return None
+
+    def get_video_summary_context(self, series_id, video_id):
         return None
 
 
@@ -61,6 +64,36 @@ def test_catalog_payload_reports_a_missing_series_without_a_scan():
 
     with pytest.raises(LookupError, match="series not found 'missing'"):
         build_series_catalog_payload(workspace, "missing")
+
+
+class _SummaryContextWorkspace(_SingleSeriesWorkspace):
+    """Serves the light summary payload; the full summary read must not be used."""
+
+    def get_video_summary(self, series_id, video_id):
+        raise AssertionError("catalog payload must not load chapter transcripts")
+
+    def get_video_summary_context(self, series_id, video_id):
+        return VideoSummaryDTO(
+            series_id=series_id,
+            video_id=video_id,
+            title="Summary Title",
+            summary={
+                "one_sentence_summary": "  One line.  ",
+                "chapters": [{"title": " Intro "}, {"title": ""}, {"title": 123}, "not-a-chapter"],
+            },
+        )
+
+
+def test_catalog_payload_uses_the_light_summary_read():
+    workspace = _SummaryContextWorkspace(_series())
+
+    payload = build_series_catalog_payload(workspace, "series-1")
+
+    entry = payload["videos"][0]
+    assert entry["title"] == "Summary Title"
+    assert entry["one_sentence_summary"] == "One line."
+    assert entry["chapter_titles"] == ["Intro", "123"]
+    assert entry["processed"] is True
 
 
 def test_series_mindmap_reads_the_requested_series_directly():
