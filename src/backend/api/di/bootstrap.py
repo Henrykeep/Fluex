@@ -18,6 +18,7 @@ from backend.video_summary.infrastructure.config.user_preferences import load_ef
 from backend.core.metering import ResourceBudget
 from backend.core.chat_queue import SqlChatQueue
 from backend.video_summary.generation.errors import MediaSourceUnavailableError
+from backend.video_summary.generation.ports import ThrottledProgressReporter
 from backend.api.adapters.agent_runtime_provider import LazyAgentRuntimeProvider
 from backend.api.adapters.linked_video_downloader import ProviderLinkedVideoDownloader
 from backend.api.di.workspace_services import WorkspaceServices
@@ -639,13 +640,16 @@ def build_workspace_services(
         manager = {"faster_whisper": model_manager, "whisper_cpp": whisper_cpp_manager}.get(provider)
         if manager is None or not manager.is_supported(model_id):
             raise ValueError(f"unsupported {provider} model '{model_id}'")
-        await asyncio.to_thread(manager.download, model_id, progress_reporter=reporter)
+        # 下载器按网络 chunk 回调进度；同阶段写入节流为每秒一次，避免逐 chunk 写库。
+        await asyncio.to_thread(manager.download, model_id,
+            progress_reporter=ThrottledProgressReporter(reporter))
 
     async def run_rag_model_prepare_job(claim, reporter) -> None:
         model_key = claim.request_payload.get("model_key")
         if not isinstance(model_key, str) or not model_key.strip():
             raise ValueError("RAG model job requires model_key.")
-        await asyncio.to_thread(rag_model_manager.download, model_key, progress_reporter=reporter)
+        await asyncio.to_thread(rag_model_manager.download, model_key,
+            progress_reporter=ThrottledProgressReporter(reporter))
 
     operation_handlers["prepare_asr_model"] = run_asr_model_prepare_job
     operation_handlers["prepare_rag_model"] = run_rag_model_prepare_job
