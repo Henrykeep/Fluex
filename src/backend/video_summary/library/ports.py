@@ -59,6 +59,9 @@ class VideoLibraryReader(Protocol):
     def list_active_video_ids(self, series_id: str) -> set[str]:
         """列出单个已发布系列下仍可见的视频 id；系列不存在时返回空集合。"""
 
+    def has_processed_video(self, series_id: str) -> bool:
+        """判断已发布系列下是否已有任一视频生成总结；供只关心存在性的门禁使用。"""
+
     def get_video_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """取视频的源文件与输出目录信息；不存在时返回 `None`。"""
 

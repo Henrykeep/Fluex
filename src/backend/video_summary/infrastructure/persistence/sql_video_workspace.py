@@ -524,6 +524,18 @@ class SqlVideoWorkspace:
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).scalar() is not None
 
+    def has_processed_video(self, series_id: str) -> bool:
+        """Check whether any published series video has a summary, without loading cards."""
+        with self._sessions() as session:
+            return session.execute(
+                text("""SELECT 1 FROM summaries su JOIN videos v ON v.id=su.video_id
+                    JOIN series s ON s.id=v.series_id
+                    WHERE s.id=:series AND s.workspace_id=:workspace
+                    AND s.deleted_at IS NULL AND s.import_published=1
+                    AND v.deleted_at IS NULL LIMIT 1"""),
+                {"series": series_id, "workspace": self._workspace_id},
+            ).scalar() is not None
+
     def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         """Read the summary payload for Agent context rendering without chapter transcripts."""
         with self._sessions() as session:

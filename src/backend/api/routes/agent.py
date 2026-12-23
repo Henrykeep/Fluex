@@ -335,8 +335,7 @@ def _resolve_summary_block_message(context: AgentContext | None, container) -> s
         if not context.video_id or not container.linked_series_workspace.has_video_summary(context.series_id, context.video_id):
             return "当前视频尚未生成 AI 概况，请先生成概况后再进行对话。"
         return None
-    series = container.linked_series_workspace.get_series(context.series_id)
-    if series is None or not any(video.processed for video in series.videos):
+    if not container.linked_series_workspace.has_processed_video(context.series_id):
         return "当前系列尚未生成 AI 概况，请先生成至少一个视频概况后再进行对话。"
     return None
 
