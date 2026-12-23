@@ -617,25 +617,32 @@ class SqlVideoWorkspace:
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
 
     def save_video_mindmap(self, series_id: str, video_id: str, *, mindmap: dict[str, Any]) -> None:
-        if self.get_video_title(series_id, video_id) is None:
-            raise ValueError("Video does not exist.")
         with self._sessions.begin() as session:
+            # 标题与内容版本一次读取，替代保存前的存在性检查、重复标题查询与单独版本查询。
+            row = session.execute(text("""SELECT v.title,v.content_version FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id}).first()
+            if row is None:
+                raise ValueError("Video does not exist.")
             require_execution_lease(session, self._workspace_id)
-            version = session.execute(text("SELECT content_version FROM videos WHERE id=:video"), {"video": video_id}).scalar_one()
             session.execute(text("""INSERT INTO mindmaps (id,video_id,content_version,title,payload,row_version,created_at,updated_at)
                 VALUES (:id,:video,:version,:title,CAST(:payload AS JSON),1,NOW(),NOW())
-                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": version, "title": self.get_video_title(series_id, video_id), "payload": json.dumps(mindmap, ensure_ascii=False)})
+                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": row[1], "title": row[0], "payload": json.dumps(mindmap, ensure_ascii=False)})
 
     def save_video_study_plan(self, series_id: str, video_id: str, *, plan: dict[str, Any]) -> None:
-        title = self.get_video_title(series_id, video_id)
-        if title is None:
-            raise ValueError("Video does not exist.")
         with self._sessions.begin() as session:
+            # 标题与内容版本一次读取，替代保存前的存在性检查与单独版本查询。
+            row = session.execute(text("""SELECT v.title,v.content_version FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id}).first()
+            if row is None:
+                raise ValueError("Video does not exist.")
             require_execution_lease(session, self._workspace_id)
-            version = session.execute(text("SELECT content_version FROM videos WHERE id=:video"), {"video": video_id}).scalar_one()
             session.execute(text("""INSERT INTO study_plans (id,video_id,content_version,title,payload,created_at,updated_at)
                 VALUES (:id,:video,:version,:title,CAST(:payload AS JSON),NOW(),NOW())
-                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": version, "title": title, "payload": json.dumps(plan, ensure_ascii=False)})
+                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": row[1], "title": row[0], "payload": json.dumps(plan, ensure_ascii=False)})
 
     def save_series_study_plan(self, series_id: str, *, plan: dict[str, Any]) -> None:
         with self._sessions.begin() as session:
