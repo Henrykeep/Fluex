@@ -71,6 +71,9 @@ class VideoLibraryReader(Protocol):
     def get_video_chapter_titles(self, series_id: str, video_id: str) -> list[str]:
         """只读取总结里的章节标题；未生成或没有章节时返回空列表。"""
 
+    def has_video_summary(self, series_id: str, video_id: str) -> bool:
+        """判断视频是否已生成总结；供只关心存在性的门禁使用，不加载制品内容。"""
+
     def get_series_catalog(self, series_id: str) -> dict[str, object] | None:
         """取系列目录索引，供 Agent 在 series scope 下做概览检索。"""
 

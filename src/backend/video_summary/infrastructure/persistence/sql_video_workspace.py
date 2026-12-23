@@ -502,6 +502,17 @@ class SqlVideoWorkspace:
         return session.execute(text("""SELECT su.title, su.payload,v.content_version FROM summaries su JOIN videos v ON v.id=su.video_id
             JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
 
+    def has_video_summary(self, series_id: str, video_id: str) -> bool:
+        """Check summary existence without loading chapters, transcript or payload."""
+        with self._sessions() as session:
+            return session.execute(
+                text("""SELECT 1 FROM summaries su JOIN videos v ON v.id=su.video_id
+                    JOIN series s ON s.id=v.series_id
+                    WHERE su.video_id=:video AND v.series_id=:series
+                    AND s.workspace_id=:workspace AND v.deleted_at IS NULL LIMIT 1"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id},
+            ).scalar() is not None
+
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         with self._sessions() as session:
             row = self._summary_row(session, series_id=series_id, video_id=video_id)

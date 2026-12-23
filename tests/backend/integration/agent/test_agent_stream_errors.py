@@ -115,6 +115,7 @@ class FakeContainer:
         self._error = error
         self.chat_queue = None
         self.get_video_summary = FakeVideoSummaryQuery()
+        self.linked_series_workspace = FakeLinkedSeriesWorkspace()
         self.debug_mode = False
         attach_workspace_scope(self)
 
@@ -126,6 +127,12 @@ class FakeVideoSummaryQuery:
     def run(self, series_id: str, video_id: str):
         del series_id, video_id
         return object()
+
+
+class FakeLinkedSeriesWorkspace:
+    def has_video_summary(self, series_id: str, video_id: str) -> bool:
+        del series_id, video_id
+        return True
 
 
 class FakeSettings:
