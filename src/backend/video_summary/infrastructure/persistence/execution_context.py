@@ -70,8 +70,11 @@ def require_execution_lease(session, workspace_id: str) -> None:
     if scope is None:
         return
     claim = scope.claim
-    now = session.scalar(select(func.now()))
-    job = session.scalar(select(Job).where(Job.id == claim.id).with_for_update())
+    # 加锁读取任务行时一并取回数据库时钟，租约校验不再单独查询 now()。
+    row = session.execute(
+        select(Job, func.now()).where(Job.id == claim.id).with_for_update()
+    ).first()
+    job, now = (row[0], row[1]) if row is not None else (None, None)
     if (
         job is None
         or claim.workspace_id != workspace_id
