@@ -193,10 +193,13 @@ def build_understand_query_node(*, series_query_processor, workspace=None) -> Ca
             workspace=workspace,
             series_id=series_id,
         )
+        series_title = str(catalog.get("series_title") or "").strip() or _resolve_series_title(
+            workspace=workspace, series_id=series_id,
+        )
         result = series_query_processor.run(
             user_message=state["user_message"],
             series_id=series_id,
-            series_title=_resolve_series_title(workspace=workspace, series_id=series_id),
+            series_title=series_title,
             series_catalog=catalog,
             memory_messages=list(state.get("memory_messages", [])),
             debug_trace=None,
@@ -684,10 +687,7 @@ def _resolve_series_title(*, workspace, series_id: str) -> str:
     """查询系列的标题字符串；找不到时返回空串。"""
     if workspace is None or not series_id:
         return ""
-    series = workspace.get_series(series_id)
-    if series is None:
-        return ""
-    return series.title
+    return workspace.get_series_title(series_id) or ""
 
 
 def _build_retrieval_queries(normalized_query: str, subqueries: list[str], *, max_queries: int = 5) -> list[str]:
