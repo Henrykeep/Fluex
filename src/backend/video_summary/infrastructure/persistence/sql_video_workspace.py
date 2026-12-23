@@ -626,11 +626,16 @@ class SqlVideoWorkspace:
         return VideoAiSummaryDTO(series_id=series_id, video_id=video_id, title=row["title"], content=row["content"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat(), citations=[CitationReference.model_validate(item) for item in citations])
 
     def get_video_ai_summary_visual_evidence(self, series_id: str, video_id: str) -> VideoAiSummaryVisualEvidenceDTO | None:
-        if self.get_video_title(series_id, video_id) is None:
-            return None
+        """Read visual evidence with the ownership check folded into one query."""
         with self._sessions() as session:
-            rows = session.execute(text("SELECT timestamp_ms,text FROM ai_summary_visual_evidence WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
-        return VideoAiSummaryVisualEvidenceDTO(series_id=series_id, video_id=video_id, frames=[AiSummaryVisualEvidenceDTO(timestamp_seconds=row["timestamp_ms"] / 1000, text=row["text"]) for row in rows])
+            rows = session.execute(text("""SELECT e.id,e.timestamp_ms,e.text FROM videos v JOIN series s ON s.id=v.series_id
+                LEFT JOIN ai_summary_visual_evidence e ON e.video_id=v.id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY e.ordinal"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
+        if not rows:
+            return None
+        return VideoAiSummaryVisualEvidenceDTO(series_id=series_id, video_id=video_id, frames=[AiSummaryVisualEvidenceDTO(timestamp_seconds=row["timestamp_ms"] / 1000, text=row["text"]) for row in rows if row["id"] is not None])
 
     def get_video_visual_evidence(self, series_id: str, video_id: str):
         # Visual evidence is represented by SQL AI-summary evidence and Blob
@@ -1644,22 +1649,27 @@ class SqlVideoWorkspace:
             yield
 
     def get_video_knowledge_cards(self, series_id: str, video_id: str) -> VideoKnowledgeCardsDTO | None:
+        """Read knowledge cards with the ownership check folded into one query."""
         with self._sessions() as session:
-            title = session.execute(text("""SELECT v.title FROM videos v JOIN series s ON s.id=v.series_id
-                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
-            if title is None:
-                return None
-            rows = session.execute(text("SELECT id,title,kind,summary,details,tags,keywords,related_card_ids FROM knowledge_cards WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
-        return VideoKnowledgeCardsDTO(series_id=series_id, video_id=video_id, title=title, cards=[KnowledgeCardDTO(id=row["id"], title=row["title"], kind=row["kind"], summary=row["summary"], details=row["details"], tags=_json_list(row["tags"]), keywords=_json_list(row["keywords"]), related_card_ids=_json_list(row["related_card_ids"])) for row in rows])
+            rows = session.execute(text("""SELECT v.title,kc.id AS card_id,kc.title AS card_title,kc.kind,kc.summary,kc.details,kc.tags,kc.keywords,kc.related_card_ids
+                FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN knowledge_cards kc ON kc.video_id=v.id
+                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                ORDER BY kc.ordinal"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
+        if not rows:
+            return None
+        return VideoKnowledgeCardsDTO(series_id=series_id, video_id=video_id, title=rows[0]["title"], cards=[KnowledgeCardDTO(id=row["card_id"], title=row["card_title"], kind=row["kind"], summary=row["summary"], details=row["details"], tags=_json_list(row["tags"]), keywords=_json_list(row["keywords"]), related_card_ids=_json_list(row["related_card_ids"])) for row in rows if row["card_id"] is not None])
 
     def get_video_notes(self, series_id: str, video_id: str) -> VideoNotesDTO | None:
+        """Read manual notes with the ownership check folded into one query."""
         with self._sessions() as session:
-            title = session.execute(text("""SELECT v.title FROM videos v JOIN series s ON s.id=v.series_id
-                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
-            if title is None:
-                return None
-            rows = session.execute(text("SELECT id,title,content,source,created_at,updated_at FROM notes WHERE video_id=:video AND deleted_at IS NULL AND source='manual' ORDER BY updated_at DESC"), {"video": video_id}).mappings().all()
-        return VideoNotesDTO(series_id=series_id, video_id=video_id, title=title, notes=[VideoNoteDTO(id=row["id"], title=row["title"], content=row["content"], source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()) for row in rows])
+            rows = session.execute(text("""SELECT v.title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
+                FROM videos v JOIN series s ON s.id=v.series_id
+                LEFT JOIN notes n ON n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual'
+                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                ORDER BY n.updated_at DESC"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
+        if not rows:
+            return None
+        return VideoNotesDTO(series_id=series_id, video_id=video_id, title=rows[0]["title"], notes=[VideoNoteDTO(id=row["note_id"], title=row["note_title"], content=row["content"], source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()) for row in rows if row["note_id"] is not None])
 
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
