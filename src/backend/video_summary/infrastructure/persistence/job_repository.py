@@ -562,7 +562,7 @@ class SqlJobRepository:
         children = session.scalars(select(Job).where(Job.parent_job_id == job.id)).all() if job.operation == "generate_series_batch" else []
         completed = [item for item in children if item.status == "succeeded" or item.result_content_version is not None] if job.operation == "generate_series_batch" else ([job] if job.status == "succeeded" or job.result_content_version is not None else [])
         operation_ids = [job.id, *(item.id for item in children)]
-        totals = MySqlLlmUsageStore(self._session_factory).summarize(range_key="all", workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=operation_ids).total
+        totals = MySqlLlmUsageStore(self._session_factory).total(range_key="all", workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=operation_ids)
         video_ids = [item.resource_id for item in completed if item.resource_type == "video"]
         durations = session.scalars(select(Video.duration_ms).where(Video.id.in_(video_ids))).all() if video_ids else []
         seconds = sum(durations) / 1000 if durations and all(value is not None for value in durations) else None
@@ -572,8 +572,8 @@ class SqlJobRepository:
             from backend.core.preferences import AUTO_ARTIFACT_OPERATIONS
             for artifact in preferences.get("auto_generate_artifacts", []):
                 artifact_id = f"{job.id}:{artifact}"
-                artifact_totals = MySqlLlmUsageStore(self._session_factory).summarize(range_key="all",
-                    workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=[artifact_id]).total
+                artifact_totals = MySqlLlmUsageStore(self._session_factory).total(range_key="all",
+                    workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=[artifact_id])
                 artifacts.append(UsageRecord(units=1 if artifact_totals.total_tokens else 0,
                     operation_id=artifact_id, operation=AUTO_ARTIFACT_OPERATIONS[artifact],
                     model_profile=preferences.get("model_profile"), input_tokens=artifact_totals.prompt_tokens,

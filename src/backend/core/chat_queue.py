@@ -120,7 +120,7 @@ class SqlChatQueue:
             if row is None or row['accounting_status'] != 'pending' or row['status'] not in {'succeeded','failed','cancelled'}:
                 return
             context = WorkspaceContext(row['workspace_id'], row['actor_id'], row['id'])
-            totals = usage_store.summarize(range_key='all', workspace_id=context.workspace_id, actor_id=context.actor_id, operation_ids=[operation_id]).total
+            totals = usage_store.total(range_key='all', workspace_id=context.workspace_id, actor_id=context.actor_id, operation_ids=[operation_id])
             usage = UsageRecord(units=1, operation='agent_chat', operation_id=operation_id,
                                 model_profile=row['model_profile'], input_tokens=totals.prompt_tokens, output_tokens=totals.completion_tokens)
             if row['status'] == 'succeeded':

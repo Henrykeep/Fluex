@@ -4,12 +4,12 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, event, text
 
 from backend.core.context import WorkspaceContext
 from backend.core.ids import new_ulid
 from backend.core.request_context import bind_workspace_context
-from backend.shared.llm.usage import LlmUsageRecord, MySqlLlmUsageStore
+from backend.shared.llm.usage import LlmUsageRecord, LlmUsageTotals, MySqlLlmUsageStore
 
 
 def record(tokens, category="generation", model="owned", created_at=None):
@@ -89,3 +89,31 @@ def test_new_usage_without_context_is_rejected(ledger):
     store, _, _ = ledger
     with pytest.raises(RuntimeError, match="workspace context"):
         store.record(record(10))
+
+
+def test_total_reads_one_aggregate_and_matches_summarize(mysql_sessions, ledger):
+    store, (owner, member, _), _ = ledger
+    for usage in [record(30), record(40, "chat")]:
+        with bind_workspace_context(owner):
+            store.record(usage)
+
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = mysql_sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        totals = store.total(range_key="all", workspace_id=owner.workspace_id, actor_id=owner.actor_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1
+    assert "SUM(" in selects[0]
+    assert totals == LlmUsageTotals(35, 35, 70)
+    assert totals == store.summarize(range_key="all", workspace_id=owner.workspace_id, actor_id=owner.actor_id).total
+    assert store.total(range_key="all", workspace_id=member.workspace_id, actor_id=member.actor_id) == LlmUsageTotals(0, 0, 0)
+    with pytest.raises(ValueError, match="operation_ids"):
+        store.total(range_key="all", operation_ids=[])

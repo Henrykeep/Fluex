@@ -104,46 +104,67 @@ class MySqlLlmUsageStore:
                  "total": record.total_tokens},
             )
 
+    def total(
+        self, *, range_key: str, workspace_id: str | None = None,
+        actor_id: str | None = None, now: datetime | None = None,
+        operation_ids: list[str] | None = None,
+    ) -> LlmUsageTotals:
+        """Read only the ownership-filtered token totals, for admission and accounting checks."""
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
+        with self._sessions() as session:
+            row = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
+        return LlmUsageTotals(*(int(value) for value in row))
+
     def summarize(
         self, *, range_key: str, workspace_id: str | None = None,
         actor_id: str | None = None, now: datetime | None = None,
         operation_ids: list[str] | None = None,
     ) -> LlmUsageSummary:
         """Aggregate the ledger with the same ownership filter for every result section."""
-        resolved_now = now or datetime.now(timezone.utc)
-        started_at = _resolve_range_start(range_key, resolved_now)
-        predicates = []
-        params = {}
-        if started_at is not None:
-            predicates.append("created_at >= :started")
-            params["started"] = started_at
-        for name, value in (("workspace_id", workspace_id), ("actor_id", actor_id)):
-            if value is not None:
-                if not value.strip():
-                    raise ValueError(f"{name} must not be empty.")
-                predicates.append(f"{name} = :{name}")
-                params[name] = value
-        if operation_ids is not None:
-            if not operation_ids:
-                raise ValueError("operation_ids must not be empty.")
-            placeholders = []
-            for index, operation_id in enumerate(operation_ids):
-                key = f"operation_{index}"
-                placeholders.append(":" + key)
-                params[key] = operation_id
-            predicates.append("operation_id IN (" + ",".join(placeholders) + ")")
-        clause = "WHERE " + " AND ".join(predicates) if predicates else ""
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
         with self._sessions() as session:
             total = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
             categories = session.execute(text(f"SELECT category,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY category ORDER BY SUM(total_tokens) DESC"), params).all()
             providers = session.execute(text(f"SELECT provider,base_url,model,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY provider,base_url,model ORDER BY SUM(total_tokens) DESC"), params).all()
             recent = session.execute(text(f"SELECT created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens FROM llm_usage {clause} ORDER BY created_at DESC,id DESC LIMIT 50"), params).all()
             rows = session.execute(text(f"SELECT created_at,category,total_tokens FROM llm_usage {clause} ORDER BY created_at,id"), params).all()
-        granularity, timeline = _build_timeline(list(rows), range_key=range_key, started_at=started_at, now=resolved_now)
+        granularity, timeline = _build_timeline(list(rows))
         return LlmUsageSummary(range_key, LlmUsageTotals(*(int(value) for value in total)),
             [LlmUsageCategorySummary(row[0],*(int(value) for value in row[1:])) for row in categories],
             [LlmUsageProviderSummary(*row[:3],*(int(value) for value in row[3:])) for row in providers],
             [LlmUsageRecord(*row) for row in recent], granularity, timeline)
+
+
+def _usage_predicates(
+    *, range_key: str, workspace_id: str | None, actor_id: str | None,
+    now: datetime | None, operation_ids: list[str] | None,
+) -> tuple[str, dict[str, object]]:
+    """Build the shared ownership filter so every aggregation reads the same rows."""
+    resolved_now = now or datetime.now(timezone.utc)
+    started_at = _resolve_range_start(range_key, resolved_now)
+    predicates = []
+    params: dict[str, object] = {}
+    if started_at is not None:
+        predicates.append("created_at >= :started")
+        params["started"] = started_at
+    for name, value in (("workspace_id", workspace_id), ("actor_id", actor_id)):
+        if value is not None:
+            if not value.strip():
+                raise ValueError(f"{name} must not be empty.")
+            predicates.append(f"{name} = :{name}")
+            params[name] = value
+    if operation_ids is not None:
+        if not operation_ids:
+            raise ValueError("operation_ids must not be empty.")
+        placeholders = []
+        for index, operation_id in enumerate(operation_ids):
+            key = f"operation_{index}"
+            placeholders.append(":" + key)
+            params[key] = operation_id
+        predicates.append("operation_id IN (" + ",".join(placeholders) + ")")
+    return ("WHERE " + " AND ".join(predicates) if predicates else ""), params
 
 
 def _resolve_range_start(range_key: str, now: datetime) -> datetime | None:
@@ -156,8 +177,7 @@ def _resolve_range_start(range_key: str, now: datetime) -> datetime | None:
     raise ValueError(f"unsupported usage range '{range_key}'")
 
 
-def _build_timeline(rows, *, range_key: str, started_at: datetime | None, now: datetime) -> tuple[str, list[LlmUsageTimelineBucket]]:
-    del range_key, started_at, now
+def _build_timeline(rows) -> tuple[str, list[LlmUsageTimelineBucket]]:
     buckets: dict[datetime, dict[str, int]] = defaultdict(lambda: {"generation": 0, "chat": 0})
     for created_at, category, total in rows:
         timestamp = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
