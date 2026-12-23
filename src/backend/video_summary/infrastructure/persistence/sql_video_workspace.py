@@ -196,7 +196,11 @@ class SqlVideoWorkspace:
     def get_video_card(self, series_id: str, video_id: str) -> LibraryVideoCardDTO | None:
         """Read one visible video as its library card without scanning every series."""
         with self._sessions() as session:
-            video = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,l.payload AS linked_payload
+            video = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,l.payload AS linked_payload,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id AND a.kind='cover'
+                    ORDER BY a.created_at DESC LIMIT 1) AS cover_sha,
+                (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id
+                    AND a.kind='screenshot' AND a.blob_key LIKE :first ORDER BY a.created_at LIMIT 1) AS screenshot_sha
                 FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
@@ -204,19 +208,12 @@ class SqlVideoWorkspace:
                 LEFT JOIN linked_series_metadata l ON l.series_id=s.id
                 WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
                 AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL
-                LIMIT 1"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
-            if video is None:
-                return None
-            cover_sha = None
-            for row in session.execute(text("""SELECT a.kind,a.sha256 FROM artifacts a
-                WHERE a.workspace_id=:workspace AND a.video_id=:video
-                AND (a.kind='cover' OR (a.kind='screenshot' AND a.blob_key LIKE :first))
-                ORDER BY a.created_at"""), {"workspace": self._workspace_id, "video": video_id,
-                "first": "%/chapter-01.jpg"}).mappings():
-                if row["kind"] == "cover" or cover_sha is None:
-                    cover_sha = row["sha256"]
+                LIMIT 1"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id,
+                "first": "%/chapter-01.jpg"}).mappings().first()
+        if video is None:
+            return None
         source = _linked_video_sources(video["linked_payload"]).get(video["external_source_id"])
-        return _library_video_card(video, source, cover_sha)
+        return _library_video_card(video, source, video["cover_sha"] or video["screenshot_sha"])
 
     def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
         """Read one published series with its own videos, without scanning the workspace."""
