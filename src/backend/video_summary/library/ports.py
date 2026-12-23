@@ -81,7 +81,7 @@ class VideoLibraryReader(Protocol):
         """判断视频是否已有转写；供只关心存在性的检查使用，不加载转写片段。"""
 
     def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
-        """取视频总结供 Agent 上下文渲染；不展开章节转写（调用方另行读取完整转写）。"""
+        """取视频总结供 Agent 上下文、学习计划等只消费 payload 的渲染使用；不展开章节转写（调用方另行读取完整转写）。"""
 
     def get_series_catalog(self, series_id: str) -> dict[str, object] | None:
         """取系列目录索引，供 Agent 在 series scope 下做概览检索。"""

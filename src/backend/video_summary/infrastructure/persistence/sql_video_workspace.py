@@ -537,7 +537,7 @@ class SqlVideoWorkspace:
             ).scalar() is not None
 
     def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
-        """Read the summary payload for Agent context rendering without chapter transcripts."""
+        """Read the summary payload for payload-only consumers without chapter transcripts."""
         with self._sessions() as session:
             row = self._summary_row(session, series_id=series_id, video_id=video_id)
         if row is None:

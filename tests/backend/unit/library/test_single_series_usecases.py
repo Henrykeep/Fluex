@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,6 +119,76 @@ def test_series_study_plan_reports_a_missing_series_without_a_scan():
     workspace = _SingleSeriesWorkspace(None)
 
     assert asyncio.run(GenerateStudyPlan(workspace, generator=None).for_series("missing", daily_minutes=30)) is None
+
+
+class _ContextOnlyStudyPlanWorkspace(_SingleSeriesWorkspace):
+    """学习计划只消费 payload 字段；附带章节转写的完整总结读取必须不被使用。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.saved_plan = None
+
+    def get_video_summary(self, series_id, video_id):
+        raise AssertionError("study plan must not load chapter transcripts")
+
+    def get_video_summary_context(self, series_id, video_id):
+        return VideoSummaryDTO(
+            series_id=series_id,
+            video_id=video_id,
+            title="Summary Title",
+            summary={
+                "one_sentence_summary": "One line.",
+                "core_problem": "Why?",
+                "chapters": [{"title": "Alpha", "summary": "First chapter.", "key_points": ["a"],
+                              "start_seconds": 0, "end_seconds": 120}],
+            },
+        )
+
+    def save_video_study_plan(self, series_id, video_id, *, plan):
+        self.saved_plan = plan
+
+    def get_video_study_plan(self, series_id, video_id):
+        return self.saved_plan
+
+    def save_series_study_plan(self, series_id, *, plan):
+        self.saved_plan = plan
+
+    def get_series_study_plan(self, series_id):
+        return self.saved_plan
+
+
+class _RecordingStudyPlanGenerator:
+    def __init__(self):
+        self.prompt_videos = None
+
+    async def aplan(self, *, title, context, daily_minutes, videos):
+        self.prompt_videos = videos
+        return SimpleNamespace(sessions=[SimpleNamespace(
+            chapters=[chapter["id"] for video in videos for chapter in video["chapters"]],
+        )])
+
+    async def acopy(self, **kwargs):
+        raise AssertionError("a valid model split must not fall back")
+
+
+def test_video_study_plan_uses_the_light_summary_read():
+    workspace = _ContextOnlyStudyPlanWorkspace(_series())
+    generator = _RecordingStudyPlanGenerator()
+
+    plan = asyncio.run(GenerateStudyPlan(workspace, generator).for_video("series-1", "video-1", daily_minutes=30))
+
+    assert plan["sessions"][0]["segments"][0]["chapter_title"] == "Alpha"
+    assert generator.prompt_videos[0]["chapters"][0]["chapter"] == "Alpha"
+    assert generator.prompt_videos[0]["chapters"][0]["summary"] == "First chapter."
+
+
+def test_series_study_plan_uses_the_light_summary_read():
+    workspace = _ContextOnlyStudyPlanWorkspace(_series())
+    generator = _RecordingStudyPlanGenerator()
+
+    plan = asyncio.run(GenerateStudyPlan(workspace, generator).for_series("series-1", daily_minutes=30))
+
+    assert plan["sessions"][0]["segments"][0]["chapter_title"] == "Alpha"
 
 
 def test_series_summary_generation_reads_the_requested_series_directly():

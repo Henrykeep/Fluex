@@ -271,7 +271,7 @@ class GenerateStudyPlan:
         return _build_plan(kind=kind, title=title, daily_minutes=daily_minutes, videos=videos, sessions=sessions, copy=copy)
 
     async def for_video(self, series_id: str, video_id: str, *, daily_minutes: int) -> dict[str, Any] | None:
-        summary = self._workspace.get_video_summary(series_id, video_id)
+        summary = self._workspace.get_video_summary_context(series_id, video_id)
         if summary is None:
             return None
         video = _build_video(1, video_id, summary.title, summary.summary, daily_minutes)
@@ -291,7 +291,7 @@ class GenerateStudyPlan:
             return None
         videos: list[_Video] = []
         for video in series.videos:
-            summary = self._workspace.get_video_summary(series_id, video.id)
+            summary = self._workspace.get_video_summary_context(series_id, video.id)
             if summary is not None:
                 videos.append(_build_video(len(videos) + 1, video.id, summary.title, summary.summary, daily_minutes))
         if not any(video.pieces for video in videos):
