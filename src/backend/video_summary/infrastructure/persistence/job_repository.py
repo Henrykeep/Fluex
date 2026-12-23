@@ -403,7 +403,7 @@ class SqlJobRepository:
 
     def renew_lease(self, claim: ClaimedJob, *, lease_seconds: int) -> datetime:
         with self._session_factory.begin() as session:
-            job, now = self._owned_job(session, claim)
+            job, now, _ = self._owned_job(session, claim)
             expires_at = now + timedelta(seconds=lease_seconds)
             job.lease_expires_at = expires_at
             attempt = session.scalar(
@@ -428,8 +428,8 @@ class SqlJobRepository:
         allow_cancelling: bool = False,
     ) -> None:
         with self._session_factory.begin() as session:
-            job, _ = self._owned_job(session, claim, allow_cancelling=allow_cancelling)
-            self._append_event(session, job.id, job.status, stage, progress, detail)
+            job, _, sequence = self._owned_job(session, claim, allow_cancelling=allow_cancelling)
+            self._append_event(session, job.id, job.status, stage, progress, detail, sequence=sequence)
 
     def cancel_requested(self, claim: ClaimedJob) -> bool:
         with self._session_factory() as session:
@@ -590,7 +590,7 @@ class SqlJobRepository:
         if child_count < 1:
             raise ValueError("A waiting series batch requires at least one child.")
         with self._session_factory.begin() as session:
-            job, now = self._owned_job(session, claim)
+            job, now, sequence = self._owned_job(session, claim)
             job.status = "waiting_children"
             job.claimed_by = None
             job.lease_token = None
@@ -598,7 +598,7 @@ class SqlJobRepository:
             self._finish_attempt(session, claim, now, outcome="dispatched")
             self._append_event(
                 session, job.id, "waiting_children", "waiting_children", 0.0,
-                f"已创建 {child_count} 个视频子任务，等待全部结束",
+                f"已创建 {child_count} 个视频子任务，等待全部结束", sequence=sequence,
             )
 
     def reconcile_series_batches(self, limit=20) -> list[tuple[str, str]]:
@@ -789,13 +789,13 @@ class SqlJobRepository:
 
     def mark_cancelled(self, claim: ClaimedJob, *, detail: str) -> None:
         with self._session_factory.begin() as session:
-            job, now = self._owned_job(session, claim, allow_cancelling=True)
+            job, now, sequence = self._owned_job(session, claim, allow_cancelling=True)
             job.status = "cancelled"
             job.active_key = None
             job.finished_at = now
             job.lease_expires_at = None
             self._finish_attempt(session, claim, now, outcome="cancelled")
-            self._append_event(session, job.id, "cancelled", "cancelled", None, detail)
+            self._append_event(session, job.id, "cancelled", "cancelled", None, detail, sequence=sequence)
 
     def succeed(self, claim: ClaimedJob, *, detail: str) -> bool:
         """Atomically finish a worker-owned Job, unless its handler already finished it."""
@@ -842,13 +842,13 @@ class SqlJobRepository:
         attempt 记录里供排查），只有重试用尽才把错误展示给用户。
         """
         with self._session_factory.begin() as session:
-            job, now = self._owned_job(session, claim, allow_cancelling=True)
+            job, now, sequence = self._owned_job(session, claim, allow_cancelling=True)
             if job.cancel_requested_at is not None:
                 job.status = "cancelled"
                 job.active_key = None
                 job.finished_at = now
                 self._finish_attempt(session, claim, now, outcome="cancelled")
-                self._append_event(session, job.id, "cancelled", "cancelled", None, "任务已取消")
+                self._append_event(session, job.id, "cancelled", "cancelled", None, "任务已取消", sequence=sequence)
                 return
             job.failure_code = failure_code
             job.failure_detail = failure_detail
@@ -861,12 +861,12 @@ class SqlJobRepository:
                 job.claimed_by = None
                 job.lease_token = None
                 job.available_at = now + timedelta(seconds=retry_delay_seconds)
-                self._append_event(session, job.id, "retrying", "retrying", None, "正在处理")
+                self._append_event(session, job.id, "retrying", "retrying", None, "正在处理", sequence=sequence)
             else:
                 job.status = "failed"
                 job.active_key = None
                 job.finished_at = now
-                self._append_event(session, job.id, "failed", "failed", None, failure_detail)
+                self._append_event(session, job.id, "failed", "failed", None, failure_detail, sequence=sequence)
 
     def get(self, job_id: str, *, workspace_id: str | None = None) -> JobSnapshot | None:
         with self._session_factory() as session:
@@ -1119,22 +1119,33 @@ class SqlJobRepository:
         stage: str,
         progress: float | None,
         detail: str | None,
+        *,
+        sequence: int | None = None,
     ) -> None:
         del status
-        sequence = (session.scalar(select(func.max(JobEvent.sequence)).where(JobEvent.job_id == job_id)) or 0) + 1
+        if sequence is None:
+            sequence = (session.scalar(select(func.max(JobEvent.sequence)).where(JobEvent.job_id == job_id)) or 0) + 1
         session.add(JobEvent(id=new_ulid(), job_id=job_id, sequence=sequence, stage=stage, progress=progress, detail=detail))
 
     @staticmethod
-    def _owned_job(session: Session, claim: ClaimedJob, *, allow_cancelling: bool = False) -> tuple[Job, datetime]:
-        # 所有权校验与数据库时钟一次取回，避免每次进度/心跳/收尾再多读一次时钟。
+    def _owned_job(
+        session: Session, claim: ClaimedJob, *, allow_cancelling: bool = False
+    ) -> tuple[Job, datetime, int]:
+        # 所有权校验、数据库时钟与下一条事件序号一次取回；任务行锁保证同一任务的
+        # 事件写入串行，序号在锁内读取不会重复，追加事件不再单独查询 MAX(sequence)。
+        next_sequence = (
+            select(func.coalesce(func.max(JobEvent.sequence), 0) + 1)
+            .where(JobEvent.job_id == Job.id)
+            .scalar_subquery()
+        )
         row = session.execute(
-            select(Job, func.now()).where(Job.id == claim.id).with_for_update()
+            select(Job, func.now(), next_sequence).where(Job.id == claim.id).with_for_update()
         ).first()
         if row is None:
             raise JobLeaseLostError("Job lease is no longer valid.")
-        job, now = row[0], row[1]
+        job, now, sequence = row[0], row[1], row[2]
         SqlJobRepository._require_owned(job, claim, now, allow_cancelling=allow_cancelling)
-        return job, now
+        return job, now, sequence
 
     @staticmethod
     def _require_owned(job: Job, claim: ClaimedJob, now: datetime, *, allow_cancelling: bool = False) -> None:

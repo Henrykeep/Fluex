@@ -35,8 +35,11 @@ def test_append_progress_reads_clock_with_ownership(stored_video, mysql_sessions
         event.remove(engine, "before_cursor_execute", record)
 
     selects = [item for item in statements if item.strip().upper().startswith("SELECT")]
-    # 所有权查询自带 now()；基线会先单独执行 SELECT now()。
-    assert len(selects) == 2
-    assert any("now()" in item.lower() and "for update" in item.lower() for item in selects)
+    # 所有权查询一次取回 now() 与下一条事件序号；基线会再单独查询 MAX(sequence)。
+    assert len(selects) == 1
+    assert "now()" in selects[0].lower() and "for update" in selects[0].lower()
+    assert "max(" in selects[0].lower() and "job_events" in selects[0].lower()
     events = repository.events(claim.id, after_sequence=0)
+    # 提交与领取已各写入一条事件，进度事件序号在锁内继续递增。
+    assert [event.sequence for event in events] == [1, 2, 3]
     assert events[-1].stage == "probe" and events[-1].progress == 50.0
