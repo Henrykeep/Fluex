@@ -74,6 +74,9 @@ class VideoLibraryReader(Protocol):
     def has_video_summary(self, series_id: str, video_id: str) -> bool:
         """判断视频是否已生成总结；供只关心存在性的门禁使用，不加载制品内容。"""
 
+    def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        """取视频总结供 Agent 上下文渲染；不展开章节转写（调用方另行读取完整转写）。"""
+
     def get_series_catalog(self, series_id: str) -> dict[str, object] | None:
         """取系列目录索引，供 Agent 在 series scope 下做概览检索。"""
 

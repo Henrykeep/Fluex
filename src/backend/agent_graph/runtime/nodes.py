@@ -58,7 +58,7 @@ def build_video_context_node(
         if not series_id or not video_id:
             raise ValueError("video scope 缺少 series_id 或 video_id。")
 
-        summary = workspace.get_video_summary(series_id, video_id)
+        summary = workspace.get_video_summary_context(series_id, video_id)
         transcript = workspace.get_video_transcript(series_id, video_id)
         summary_item = _build_video_summary_context_item(state, summary)
         transcript_item = _build_full_transcript_context_item(transcript)
@@ -659,7 +659,7 @@ def _build_full_series_context_items(*, workspace, state: AgentGraphState, serie
         video_state = {**state, "series_id": series_id, "video_id": video.id}
         summary_item = _build_video_summary_context_item(
             video_state,
-            workspace.get_video_summary(series_id, video.id),
+            workspace.get_video_summary_context(series_id, video.id),
         )
         transcript_item = _build_full_transcript_context_item(
             workspace.get_video_transcript(series_id, video.id),

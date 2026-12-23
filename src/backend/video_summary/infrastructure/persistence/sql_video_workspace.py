@@ -513,6 +513,20 @@ class SqlVideoWorkspace:
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).scalar() is not None
 
+    def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        """Read the summary payload for Agent context rendering without chapter transcripts."""
+        with self._sessions() as session:
+            row = self._summary_row(session, series_id=series_id, video_id=video_id)
+        if row is None:
+            return None
+        observe_video_version(video_id, row["content_version"])
+        return VideoSummaryDTO(
+            series_id=series_id,
+            video_id=video_id,
+            title=row["title"],
+            summary=_json_object(row["payload"]),
+        )
+
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         with self._sessions() as session:
             row = self._summary_row(session, series_id=series_id, video_id=video_id)

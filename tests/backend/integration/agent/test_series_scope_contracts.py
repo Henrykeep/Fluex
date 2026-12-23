@@ -1347,6 +1347,9 @@ class FakeVideoWorkspace:
             },
         )
 
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
+
     def get_video_transcript(self, series_id: str, video_id: str):
         return VideoTranscriptDTO(
             series_id=series_id,
@@ -1392,6 +1395,9 @@ class FakeSeriesContextWorkspace:
             title=f"Video {video_id[-1]}",
             summary={"one_sentence_summary": f"{video_id} 摘要", "chapters": []},
         )
+
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
 
     def get_video_transcript(self, series_id: str, video_id: str):
         return VideoTranscriptDTO(
@@ -1624,6 +1630,9 @@ class FakeCatalogWorkspace:
     def get_video_summary(self, series_id: str, video_id: str):
         del series_id, video_id
         return None
+
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
 
     def get_video_transcript(self, series_id: str, video_id: str):
         del series_id, video_id
