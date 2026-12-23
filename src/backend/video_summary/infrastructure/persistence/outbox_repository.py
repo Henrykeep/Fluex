@@ -154,14 +154,14 @@ class SqlOutboxRepository:
         if retention <= timedelta(0):
             raise ValueError("retention must be positive.")
         with self._sessions.begin() as session:
-            cutoff = _database_now(session) - retention
+            # 保留期截止时间由删除语句内的数据库时钟直接计算，不再单独查询 now()。
             result = session.execute(
-                delete(OutboxEvent).where(OutboxEvent.delivered_at.is_not(None), OutboxEvent.delivered_at < cutoff)
+                delete(OutboxEvent).where(
+                    OutboxEvent.delivered_at.is_not(None),
+                    OutboxEvent.delivered_at
+                    < func.timestampadd(
+                        literal_column("MICROSECOND"), -int(retention.total_seconds() * 1_000_000), func.now()
+                    ),
+                )
             )
             return int(result.rowcount or 0)
-
-
-def _database_now(session: Session) -> datetime:
-    from sqlalchemy import func, select
-
-    return session.scalar(select(func.now()))

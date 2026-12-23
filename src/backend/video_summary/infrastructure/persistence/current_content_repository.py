@@ -143,7 +143,8 @@ class SqlCurrentContentRepository:
                 job.claimed_by = None
                 job.lease_token = None
                 job.lease_expires_at = None
-                job.finished_at = session.scalar(select(func.now()))
+                # 复用加锁读取任务行时取回的数据库时钟，不再单独查询 now()。
+                job.finished_at = now
                 if worker_id is not None and lease_token is not None:
                     attempt = session.scalar(
                         select(JobAttempt).where(

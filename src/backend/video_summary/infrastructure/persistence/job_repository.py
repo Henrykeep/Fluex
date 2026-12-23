@@ -1038,16 +1038,16 @@ class SqlJobRepository:
         return status, events
 
     def _recover_expired_leases(self, session: Session) -> None:
-        expired = session.scalars(
-            select(Job)
+        # 过期任务与数据库时钟一次取回；没有过期租约时整段提前返回，不读时钟。
+        rows = session.execute(
+            select(Job, func.now())
             .where(Job.status.in_(("running", "cancelling")), Job.lease_expires_at.is_not(None), Job.lease_expires_at < func.now())
             .with_for_update(skip_locked=True)
         ).all()
-        if not expired:
-            # 没有过期租约时无需单独读取数据库时钟。
+        if not rows:
             return
-        now = _database_now(session)
-        for job in expired:
+        now = rows[0][1]
+        for job, _ in rows:
             attempt = session.scalar(
                 select(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.attempt_no == job.attempt_count)
             )
@@ -1171,12 +1171,6 @@ def _snapshot(job: Job) -> JobSnapshot:
         finished_at=job.finished_at,
         actor_id=job.actor_id, created_at=job.created_at, accounting_status=job.accounting_status,
     )
-
-
-def _database_now(session: Session) -> datetime:
-    """Use the database clock for every value compared with MySQL DATETIME."""
-
-    return session.scalar(select(func.now()))
 
 
 def _context_from_reservation(payload: dict[str, object]) -> WorkspaceContext | None:
