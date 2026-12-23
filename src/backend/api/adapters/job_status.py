@@ -3,9 +3,10 @@
 
 def durable_status(repository, *, workspace_id: str, resource_id: str, operations: tuple[str, ...], batch: bool = False, job_id: str | None = None):
     children = []
+    histories = None
     if batch and job_id is not None:
-        # 批量进度一次取回父任务与子任务，避免同一轮询里两次查询。
-        job, children = repository.get_with_children(job_id, workspace_id=workspace_id)
+        # 批量进度一次取回父任务、子任务与事件历史，避免同一轮询里两次查询。
+        job, children, histories = repository.get_with_children_and_events(job_id, workspace_id=workspace_id)
     else:
         job = repository.get(job_id, workspace_id=workspace_id) if job_id is not None else repository.latest_for_resource(workspace_id=workspace_id, resource_id=resource_id, operations=operations)
     if job_id is not None and (job is None or job.resource_id != resource_id or job.operation not in operations):
@@ -26,11 +27,14 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
             status = "cancelled"
         else:
             status = "succeeded"
-    if children:
+    if histories is not None:
+        history = histories.get(job.id, [])
+    elif children:
         histories = repository.events_for_jobs(
             [job.id, *(child.id for child in children)], after_sequence=0, workspace_id=workspace_id)
         history = histories.get(job.id, [])
     else:
+        histories = {}
         history = repository.events(job.id, after_sequence=0, workspace_id=workspace_id)
     event = history[-1] if history else None
     progress = max((item.progress for item in history if item.progress is not None), default=0)

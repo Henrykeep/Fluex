@@ -43,9 +43,9 @@ def test_batch_progress_with_job_id_reads_parent_and_children_once():
         def __init__(self):
             self.lookups = []
             self.event_queries = []
-        def get_with_children(self, job_id, **kwargs):
+        def get_with_children_and_events(self, job_id, **kwargs):
             self.lookups.append((job_id, kwargs['workspace_id']))
-            return parent, children
+            return parent, children, histories
         def get(self, *args, **kwargs):
             raise AssertionError('single-job read should not be used for batch progress')
         def children(self, *args, **kwargs):
@@ -60,7 +60,7 @@ def test_batch_progress_with_job_id_reads_parent_and_children_once():
     assert snapshot['status'] == 'running'
     assert snapshot['finished'] == 1
     assert repository.lookups == [('parent', 'workspace')]
-    assert repository.event_queries == [('parent', 'done', 'active')]
+    assert repository.event_queries == []
 
 
 def test_batch_progress_with_job_id_still_rejects_a_job_from_another_resource():
@@ -68,8 +68,8 @@ def test_batch_progress_with_job_id_still_rejects_a_job_from_another_resource():
     job = Item(id='other', resource_id='other-series', operation='generate_series_batch',
         status='running', cancel_requested=False, failure_detail=None, started_at=now)
     class Repository:
-        def get_with_children(self, job_id, **kwargs):
-            return job, []
+        def get_with_children_and_events(self, job_id, **kwargs):
+            return job, [], {}
     with pytest.raises(LookupError):
         durable_status(Repository(), workspace_id='workspace', resource_id='series',
             operations=('generate_series_batch',), batch=True, job_id='other')

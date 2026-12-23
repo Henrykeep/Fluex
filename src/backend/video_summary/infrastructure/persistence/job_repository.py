@@ -314,6 +314,30 @@ class SqlJobRepository:
             return None, []
         return _snapshot(parent), [_snapshot(job) for job in jobs if job.parent_job_id == job_id]
 
+    def get_with_children_and_events(
+        self, job_id: str, *, workspace_id: str
+    ) -> tuple[JobSnapshot | None, list[JobSnapshot], dict[str, list[JobEventSnapshot]]]:
+        """一次读取父任务、子任务及各自的事件历史，用于系列批量进度轮询。"""
+
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(Job, JobEvent)
+                .outerjoin(JobEvent, JobEvent.job_id == Job.id)
+                .where(Job.workspace_id == workspace_id, or_(Job.id == job_id, Job.parent_job_id == job_id))
+                .order_by(Job.created_at, Job.id, JobEvent.sequence)
+            ).all()
+        jobs: dict[str, Job] = {}
+        histories: dict[str, list[JobEventSnapshot]] = {}
+        for job, event in rows:
+            jobs.setdefault(job.id, job)
+            if event is not None:
+                histories.setdefault(job.id, []).append(_event_snapshot(event, started_at=job.started_at))
+        parent = jobs.get(job_id)
+        if parent is None:
+            return None, [], {}
+        children = [_snapshot(job) for job in jobs.values() if job.parent_job_id == job_id]
+        return _snapshot(parent), children, histories
+
     def claim(
         self,
         *,

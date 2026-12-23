@@ -13,9 +13,9 @@ def test_series_progress_stream_reuses_the_precheck_snapshot_as_first_frame():
         def __init__(self):
             self.lookups = []
             self.history_queries = 0
-        def get_with_children(self, job_id, *, workspace_id):
+        def get_with_children_and_events(self, job_id, *, workspace_id):
             self.lookups.append(job_id)
-            return job, []
+            return job, [], {}
         def events(self, job_id, **kwargs):
             self.history_queries += 1
             return []
@@ -32,7 +32,7 @@ def test_series_progress_stream_reuses_the_precheck_snapshot_as_first_frame():
     assert len(chunks) == 1
     assert '"status": "succeeded"' in chunks[0]
     assert repository.lookups == ["job"]
-    assert repository.history_queries == 1
+    assert repository.history_queries == 0
 
 
 def test_series_progress_stream_rereads_after_a_running_frame():
@@ -44,9 +44,9 @@ def test_series_progress_stream_rereads_after_a_running_frame():
         def __init__(self):
             self.jobs = [job("running"), job("succeeded")]
             self.lookups = []
-        def get_with_children(self, job_id, *, workspace_id):
+        def get_with_children_and_events(self, job_id, *, workspace_id):
             self.lookups.append(job_id)
-            return self.jobs[min(len(self.lookups) - 1, len(self.jobs) - 1)], []
+            return self.jobs[min(len(self.lookups) - 1, len(self.jobs) - 1)], [], {}
         def events(self, job_id, **kwargs):
             return []
     repository = Repository()
