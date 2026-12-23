@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -187,7 +188,7 @@ def _require_owned_job(
     *,
     worker_id: str | None,
     lease_token: str | None,
-    now,
+    now: datetime,
 ) -> None:
     if (worker_id is None) != (lease_token is None):
         raise ContentPublishError("Worker identity and lease token must be supplied together.")

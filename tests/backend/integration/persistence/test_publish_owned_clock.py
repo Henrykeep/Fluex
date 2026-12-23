@@ -2,10 +2,12 @@
 
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import event, func, select
 
 from backend.core.ids import new_ulid
 from backend.video_summary.infrastructure.persistence.current_content_repository import (
+    ContentPublishError,
     SqlCurrentContentRepository,
 )
 from backend.video_summary.infrastructure.persistence.models import Job, JobContentStaging, Video
@@ -91,3 +93,26 @@ def test_publish_reads_clock_with_job_lock(stored_video, mysql_sessions):
     with mysql_sessions() as session:
         assert session.get(Video, video_id).content_version == 1
         assert session.get(JobContentStaging, job_id).state == "published"
+
+
+def test_publish_rejects_expired_lease_with_folded_clock(stored_video, mysql_sessions):
+    workspace, _series_id, video_id = stored_video
+    job_id = _add_running_job(mysql_sessions, workspace_id=workspace.workspace_id, video_id=video_id)
+    repository = SqlCurrentContentRepository(mysql_sessions)
+    repository.stage(
+        job_id=job_id, video_id=video_id, payload=_PAYLOAD,
+        worker_id=_WORKER_ID, lease_token=_LEASE_TOKEN,
+    )
+    with mysql_sessions.begin() as session:
+        job = session.get(Job, job_id)
+        job.lease_expires_at = session.scalar(select(func.now())) - timedelta(seconds=1)
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        with pytest.raises(ContentPublishError, match="no longer owns the job lease"):
+            repository.publish(
+                job_id=job_id, worker_id=_WORKER_ID, lease_token=_LEASE_TOKEN, finish_job=False,
+            )
+    finally:
+        stop()
+
+    _assert_clock_rides_on_job_lock(statements)
