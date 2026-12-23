@@ -148,8 +148,8 @@ class ExportSeriesArchive:
             return transcript is not None and bool(transcript.segments)
         if export_kind == "mixed":
             return (
-                self._workspace.get_video_summary(series_id, video_id) is not None
-                and self._workspace.get_video_transcript(series_id, video_id) is not None
+                self._workspace.has_video_summary(series_id, video_id)
+                and self._workspace.has_video_transcript(series_id, video_id)
             )
         if export_kind == "knowledge-cards":
             cards = self._workspace.get_video_knowledge_cards(series_id, video_id)
@@ -164,7 +164,7 @@ class ExportSeriesArchive:
             return render_srt(transcript.segments)
 
         if export_kind == "mixed":
-            summary = self._workspace.get_video_summary(series_id, video_id)
+            summary = self._workspace.get_video_summary_context(series_id, video_id)
             transcript = self._workspace.get_video_transcript(series_id, video_id)
             if summary is None or transcript is None:
                 return None

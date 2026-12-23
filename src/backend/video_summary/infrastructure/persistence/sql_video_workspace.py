@@ -513,6 +513,17 @@ class SqlVideoWorkspace:
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).scalar() is not None
 
+    def has_video_transcript(self, series_id: str, video_id: str) -> bool:
+        """Check transcript existence without loading the segment rows."""
+        with self._sessions() as session:
+            return session.execute(
+                text("""SELECT 1 FROM transcripts t JOIN videos v ON v.id=t.video_id
+                    JOIN series s ON s.id=v.series_id
+                    WHERE t.video_id=:video AND v.series_id=:series
+                    AND s.workspace_id=:workspace AND v.deleted_at IS NULL LIMIT 1"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id},
+            ).scalar() is not None
+
     def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         """Read the summary payload for Agent context rendering without chapter transcripts."""
         with self._sessions() as session:

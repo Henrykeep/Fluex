@@ -180,6 +180,15 @@ class FakeWorkspace:
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         return self.summaries.get(video_id)
 
+    def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        return self.summaries.get(video_id)
+
+    def has_video_summary(self, series_id: str, video_id: str) -> bool:
+        return video_id in self.summaries
+
+    def has_video_transcript(self, series_id: str, video_id: str) -> bool:
+        return video_id in self.transcripts
+
     def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
         return self.transcripts.get(video_id)
 
@@ -188,3 +197,23 @@ class FakeWorkspace:
 
     def get_video_mindmap(self, series_id: str, video_id: str) -> VideoMindmapDTO | None:
         return self.mindmaps.get(video_id)
+
+
+class _LightMixedWorkspace(FakeWorkspace):
+    """Mixed export must use existence checks and the raw summary payload only."""
+
+    def get_video_summary(self, series_id: str, video_id: str):
+        raise AssertionError("mixed export must not load chapter transcripts")
+
+
+def test_mixed_export_uses_existence_checks_and_the_raw_summary_payload() -> None:
+    workspace = _LightMixedWorkspace()
+    use_case = ExportSeriesArchive(workspace)
+
+    availability = use_case.availability("series-1")
+    mixed = next(item for item in availability if item.kind == "mixed")
+    assert (mixed.available, mixed.total) == (1, 2)
+    assert [missing.id for missing in mixed.missing] == ["video-2"]
+
+    archive = use_case.run("series-1", "mixed")
+    assert "查看本章原文" in _read_zip(archive.content)["01-第一讲-AI概括混合.md"]
