@@ -1674,18 +1674,19 @@ class SqlVideoWorkspace:
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
         with self._sessions() as session:
-            exists = session.execute(text("SELECT 1 FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL"),
-                {"series": series_id, "workspace": self._workspace_id}).scalar()
-            if exists is None:
-                return None
-            rows = session.execute(text("""SELECT v.id AS video_id,v.title AS video_title,n.id,n.title,n.content,n.source,n.created_at,n.updated_at
-                FROM notes n JOIN videos v ON v.id=n.video_id
-                WHERE v.series_id=:series AND v.deleted_at IS NULL AND n.deleted_at IS NULL AND n.source='manual'
-                ORDER BY v.created_at,n.updated_at DESC"""), {"series": series_id}).mappings().all()
+            rows = session.execute(text("""SELECT v.id AS video_id,v.title AS video_title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
+                FROM series s LEFT JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN notes n ON n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual'
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at,n.updated_at DESC"""), {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+        if not rows:
+            return None
         grouped: dict[str, VideoNotesDTO] = {}
         for row in rows:
+            if row["note_id"] is None:
+                continue
             entry = grouped.setdefault(row["video_id"], VideoNotesDTO(series_id=series_id, video_id=row["video_id"], title=row["video_title"], notes=[]))
-            entry.notes.append(VideoNoteDTO(id=row["id"], title=row["title"], content=row["content"], source=row["source"],
+            entry.notes.append(VideoNoteDTO(id=row["note_id"], title=row["note_title"], content=row["content"], source=row["source"],
                 created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()))
         return list(grouped.values())
 
