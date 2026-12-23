@@ -30,18 +30,18 @@ class GenerationStatusApiTests(unittest.TestCase):
         container = _build_container()
         started_at = datetime(2026, 9, 27, 14, 0, tzinfo=timezone.utc)
         container = replace(container, job_repository=create_autospec(SqlJobRepository, instance=True, spec_set=True))
-        container.job_repository.latest_for_resource.return_value = job_snapshot(
-            id="job-1", started_at=started_at,
+        container.job_repository.latest_for_resource_with_events.return_value = (
+            job_snapshot(id="job-1", started_at=started_at),
+            {"job-1": [JobEventSnapshot(
+                sequence=1, status="running", stage="summarize", progress=88.0,
+                detail="Summarizing", occurred_at=started_at + timedelta(seconds=10), started_at=started_at,
+            ), JobEventSnapshot(
+                sequence=2, status="running", stage="publish", progress=99.0,
+                detail="正在保存生成结果", occurred_at=started_at + timedelta(seconds=12),
+                started_at=started_at,
+            ), JobEventSnapshot(sequence=3, status="running", stage="understand_frames", progress=None,
+                detail="Understanding frames", occurred_at=started_at + timedelta(seconds=13), started_at=started_at)]},
         )
-        container.job_repository.events.return_value = [JobEventSnapshot(
-            sequence=1, status="running", stage="summarize", progress=88.0,
-            detail="Summarizing", occurred_at=started_at + timedelta(seconds=10), started_at=started_at,
-        ), JobEventSnapshot(
-            sequence=2, status="running", stage="publish", progress=99.0,
-            detail="正在保存生成结果", occurred_at=started_at + timedelta(seconds=12),
-            started_at=started_at,
-        ), JobEventSnapshot(sequence=3, status="running", stage="understand_frames", progress=None,
-            detail="Understanding frames", occurred_at=started_at + timedelta(seconds=13), started_at=started_at)]
         client = TestClient(create_app(container))
 
         response = client.get("/api/videos/series-1/video-1/generate/status")
@@ -61,7 +61,7 @@ class GenerationStatusApiTests(unittest.TestCase):
         }
         self.assertEqual({key:snapshot[key] for key in expected},expected)
         self.assertEqual(len(snapshot["events"]),3)
-        container.job_repository.latest_for_resource.assert_called_once_with(
+        container.job_repository.latest_for_resource_with_events.assert_called_once_with(
             workspace_id="workspace-1", resource_id="video-1",
             operations=("generate_summary", "generate_transcript", "process_agent_video"),
         )
@@ -69,8 +69,8 @@ class GenerationStatusApiTests(unittest.TestCase):
     def test_queued_generation_has_no_start_time_or_elapsed_duration(self) -> None:
         container = _build_container()
         container = replace(container, job_repository=create_autospec(SqlJobRepository, instance=True, spec_set=True))
-        container.job_repository.latest_for_resource.return_value = job_snapshot(id="job-1", status="queued")
-        container.job_repository.events.return_value = []
+        container.job_repository.latest_for_resource_with_events.return_value = (
+            job_snapshot(id="job-1", status="queued"), {})
 
         response = TestClient(create_app(container)).get("/api/videos/series-1/video-1/generate/status")
 

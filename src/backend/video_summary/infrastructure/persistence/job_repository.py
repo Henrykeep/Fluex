@@ -888,6 +888,32 @@ class SqlJobRepository:
             )
             return _snapshot(job) if job is not None else None
 
+    def latest_for_resource_with_events(
+        self, *, workspace_id: str, resource_id: str, operations: tuple[str, ...]
+    ) -> tuple[JobSnapshot | None, dict[str, list[JobEventSnapshot]]]:
+        """一次读取资源的最新任务及其事件历史，用于单视频状态快照轮询。"""
+        if not workspace_id or not resource_id or not operations:
+            raise ValueError("workspace_id, resource_id and operations are required.")
+        latest_id = (
+            select(Job.id)
+            .where(Job.workspace_id == workspace_id, Job.resource_id == resource_id, Job.operation.in_(operations))
+            .order_by(Job.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(Job, JobEvent)
+                .outerjoin(JobEvent, JobEvent.job_id == Job.id)
+                .where(Job.id == latest_id)
+                .order_by(JobEvent.sequence)
+            ).all()
+        if not rows:
+            return None, {}
+        job = rows[0][0]
+        history = [_event_snapshot(event, started_at=job.started_at) for _, event in rows if event is not None]
+        return _snapshot(job), {job.id: history}
+
     def active_for_resource(self, *, workspace_id: str, resource_id: str, operation: str) -> JobSnapshot | None:
         with self._session_factory() as session:
             job = session.scalar(
