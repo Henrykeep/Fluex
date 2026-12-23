@@ -45,13 +45,10 @@ def test_recover_expired_leases_reads_clock_with_lock(stored_video, mysql_sessio
     repository = SqlJobRepository(mysql_sessions)
     statements, stop = _record(mysql_sessions.kw["bind"])
     try:
-        claim = repository.claim(
-            worker_id="recover-clock", lease_seconds=60, operations=frozenset({"unrelated_recover_op"}),
-        )
+        repository.recover_expired_leases()
     finally:
         stop()
 
-    assert claim is None
     selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
     assert any(
         "now()" in item.lower() and "for update" in item.lower() and "jobs" in item.lower()

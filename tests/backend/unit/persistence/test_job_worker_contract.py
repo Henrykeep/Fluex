@@ -320,3 +320,29 @@ def test_series_batch_execution_scope_does_not_pin_child_video_versions() -> Non
         scope = _claim.get()
         assert scope is not None
         assert scope.input_versions == {"video-1": 0}
+
+
+class _MaintenanceRepository:
+    def __init__(self):
+        self.accounting_retries = 0
+        self.recoveries = 0
+
+    def retry_accounting(self):
+        self.accounting_retries += 1
+
+    def recover_expired_leases(self):
+        self.recoveries += 1
+
+
+def test_maintenance_tick_recovers_expired_leases_before_callbacks():
+    repository = _MaintenanceRepository()
+    maintained = []
+    worker = SqlJobWorker(
+        repository=repository,
+        get_execution_services=lambda _: make_workspace_services(),
+        options=WorkerOptions(worker_id="maintenance-tick"),
+        maintenance=lambda: maintained.append(True),
+    )
+    worker._maintenance_tick()
+    assert (repository.accounting_retries, repository.recoveries) == (1, 1)
+    assert maintained == [True]

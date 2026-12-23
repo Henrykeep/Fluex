@@ -207,11 +207,16 @@ class SqlJobWorker:
     def _run_maintenance(self):
         while not self._stop.is_set():
             try:
-                self._repository.retry_accounting()
-                self._maintenance()
+                self._maintenance_tick()
             except Exception:
                 LOGGER.exception("worker maintenance failed")
             self._stop.wait(self._options.maintenance_seconds)
+
+    def _maintenance_tick(self) -> None:
+        # 过期租约恢复放在维护周期：领取路径不再每 0.25s 附带一次恢复扫描。
+        self._repository.retry_accounting()
+        self._repository.recover_expired_leases()
+        self._maintenance()
 
     def _run(self, worker_id: str, retire: Event) -> None:
         with bind_request_limiter(self._request_limiter):

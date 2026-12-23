@@ -350,8 +350,8 @@ class SqlJobRepository:
         if operations is not None and not operations:
             raise ValueError("operations must be non-empty when supplied.")
         with (self._queue_policy.lock() if self._queue_policy is not None else nullcontext()), self._session_factory.begin() as session:
-            self._recover_expired_leases(session)
-            # 领取语句自带数据库时钟，空轮询不再单独执行一次 SELECT now()。
+            # 领取语句自带数据库时钟，空轮询不再单独执行一次 SELECT now()；
+            # 过期租约改由维护循环调用 recover_expired_leases() 周期恢复。
             statement = select(Job, func.now()).where(
                 Job.status.in_(("queued", "retrying")),
                 Job.available_at <= func.now(),
@@ -1071,6 +1071,11 @@ class SqlJobRepository:
         status, started_at = rows[0][0], rows[0][1]
         events = [_event_snapshot(event, started_at=started_at) for _, _, event in rows if event is not None]
         return status, events
+
+    def recover_expired_leases(self) -> None:
+        """恢复租约已过期的任务，由 worker 维护循环周期调用。"""
+        with self._session_factory.begin() as session:
+            self._recover_expired_leases(session)
 
     def _recover_expired_leases(self, session: Session) -> None:
         # 过期任务与数据库时钟一次取回；没有过期租约时整段提前返回，不读时钟。

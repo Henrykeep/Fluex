@@ -28,10 +28,11 @@ def test_claim_embeds_database_clock_without_separate_read(mysql_sessions):
         event.remove(engine, "before_cursor_execute", record)
 
     assert claim is None
-    claim_selects = [item for item in statements if "jobs.available_at <=" in item.lower()]
-    assert len(claim_selects) == 1
-    # 数据库时钟内嵌在领取语句里；基线会先单独执行一次 SELECT now()。
-    assert "now()" in claim_selects[0].lower()
+    selects = [item for item in statements if item.strip().upper().startswith("SELECT")]
+    # 空轮询只有一条领取 SELECT：数据库时钟内嵌其中，且不再附带过期租约恢复扫描。
+    assert len(selects) == 1
+    assert "jobs.available_at <=" in selects[0].lower() and "skip locked" in selects[0].lower()
+    assert "now()" in selects[0].lower()
     assert not any(item.strip().lower().startswith("select now()") for item in statements)
 
 
@@ -52,6 +53,8 @@ def test_expired_lease_is_recovered_and_reclaimed(stored_video, mysql_sessions):
         job = session.get(Job, submitted.id)
         job.lease_expires_at = session.scalar(select(func.now())) - timedelta(seconds=1)
 
+    # 过期恢复已移出领取路径，由维护循环显式调用后再领取。
+    repository.recover_expired_leases()
     second = repository.claim(worker_id="probe-worker-2", lease_seconds=60,
         operations=frozenset({_OPERATION}))
 
