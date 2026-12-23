@@ -391,12 +391,16 @@ class SqlControlPlaneRepository:
     ) -> SubmittedJob | None:
         if scope_id is None or key is None:
             return None
-        record = session.scalar(
-            select(IdempotencyKey).where(IdempotencyKey.scope_id == scope_id, IdempotencyKey.key == key).with_for_update()
-        )
-        if record is None:
+        # 加锁读取幂等记录时一并取回数据库时钟，过期判断不再单独查询 now()。
+        row = session.execute(
+            select(IdempotencyKey, func.now())
+            .where(IdempotencyKey.scope_id == scope_id, IdempotencyKey.key == key)
+            .with_for_update()
+        ).first()
+        if row is None:
             return None
-        if record.expires_at <= session.scalar(select(func.now())):
+        record, now = row[0], row[1]
+        if record.expires_at <= now:
             session.delete(record)
             session.flush()
             return None
