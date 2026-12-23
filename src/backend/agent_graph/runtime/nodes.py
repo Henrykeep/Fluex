@@ -222,6 +222,7 @@ def build_prepare_series_context_node(
     """预检 series 全文上下文，只有超预算时才进入查询理解与 RAG。"""
     def prepare_series_context(state: AgentGraphState) -> AgentGraphState:
         series_id = str(state.get("series_id", "")).strip()
+        series = None
         if workspace is not None:
             series = workspace.get_series(series_id)
             if series is None or not series.videos:
@@ -236,6 +237,7 @@ def build_prepare_series_context_node(
             workspace=workspace,
             state=state,
             series_id=series_id,
+            series=series,
         )
         next_state = _initialize_series_execution_state(
             state,
@@ -643,15 +645,17 @@ def _load_series_catalog(*, workspace, series_id: str) -> dict[str, object]:
     return build_series_catalog_payload(workspace, series_id)
 
 
-def _build_full_series_context_items(*, workspace, state: AgentGraphState, series_id: str) -> list[dict[str, object]]:
+def _build_full_series_context_items(*, workspace, state: AgentGraphState, series_id: str, series=None) -> list[dict[str, object]]:
     """构造系列全部已处理视频的完整 summary / transcript 上下文。
 
     仅当每个已处理视频都具备可用 transcript 时返回候选集；否则由调用方回退
-    RAG，避免把不完整的全文上下文伪装成完整系列资料。
+    RAG，避免把不完整的全文上下文伪装成完整系列资料。调用方已读取过系列时
+    传入 `series`，避免同一 graph run 重复加载视频卡片。
     """
     if workspace is None or not series_id:
         return []
-    series = workspace.get_series(series_id)
+    if series is None:
+        series = workspace.get_series(series_id)
     if series is None:
         return []
 
