@@ -914,6 +914,41 @@ class SqlJobRepository:
         history = [_event_snapshot(event, started_at=job.started_at) for _, event in rows if event is not None]
         return _snapshot(job), {job.id: history}
 
+    def latest_for_resource_batch_with_events(
+        self, *, workspace_id: str, resource_id: str, operations: tuple[str, ...]
+    ) -> tuple[JobSnapshot | None, list[JobSnapshot], dict[str, list[JobEventSnapshot]]]:
+        """一次读取资源最新批量父任务、其子任务及各自事件历史，用于系列批量进度轮询。"""
+        if not workspace_id or not resource_id or not operations:
+            raise ValueError("workspace_id, resource_id and operations are required.")
+        latest = (
+            select(Job.id.label("latest_id"))
+            .where(Job.workspace_id == workspace_id, Job.resource_id == resource_id, Job.operation.in_(operations))
+            .order_by(Job.created_at.desc())
+            .limit(1)
+            .cte("latest_batch_job")
+        )
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(Job, JobEvent, latest.c.latest_id)
+                .join(latest, or_(Job.id == latest.c.latest_id, Job.parent_job_id == latest.c.latest_id))
+                .outerjoin(JobEvent, JobEvent.job_id == Job.id)
+                .where(Job.workspace_id == workspace_id)
+                .order_by(Job.created_at, Job.id, JobEvent.sequence)
+            ).all()
+        if not rows:
+            return None, [], {}
+        parent_id = rows[0][2]
+        jobs: dict[str, Job] = {}
+        histories: dict[str, list[JobEventSnapshot]] = {}
+        for job, event, _ in rows:
+            jobs.setdefault(job.id, job)
+            if event is not None:
+                histories.setdefault(job.id, []).append(_event_snapshot(event, started_at=job.started_at))
+        parent = jobs.get(parent_id)
+        if parent is None:
+            return None, [], {}
+        return _snapshot(parent), [_snapshot(job) for job in jobs.values() if job.parent_job_id == parent_id], histories
+
     def active_for_resource(self, *, workspace_id: str, resource_id: str, operation: str) -> JobSnapshot | None:
         with self._session_factory() as session:
             job = session.scalar(

@@ -7,10 +7,12 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
     if batch and job_id is not None:
         # 批量进度一次取回父任务、子任务与事件历史，避免同一轮询里两次查询。
         job, children, histories = repository.get_with_children_and_events(job_id, workspace_id=workspace_id)
+    elif batch:
+        # 批量进度（无 job_id）一次取回最新父任务、子任务与事件历史，轮询从 3 条 SELECT 降为 1 条。
+        job, children, histories = repository.latest_for_resource_batch_with_events(
+            workspace_id=workspace_id, resource_id=resource_id, operations=operations)
     elif job_id is not None:
         job = repository.get(job_id, workspace_id=workspace_id)
-    elif batch:
-        job = repository.latest_for_resource(workspace_id=workspace_id, resource_id=resource_id, operations=operations)
     else:
         # 最新任务与事件历史一次查询取回，单视频状态轮询少一次数据库往返。
         job, histories = repository.latest_for_resource_with_events(
@@ -19,8 +21,6 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
         raise LookupError("generation job not found")
     if job is None:
         return {"status": "idle", "progress": None, "detail": None, "job_id": None}
-    if batch and job_id is None:
-        children = repository.children(job.id, workspace_id=workspace_id)
     terminal = {"succeeded", "failed", "cancelled"}
     status = "running" if batch and job.status == "waiting_children" else job.status
     finished = sum(child.status in terminal for child in children)
