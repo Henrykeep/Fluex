@@ -442,13 +442,14 @@ class SqlJobRepository:
 
     def request_cancel(self, job_id: str, *, workspace_id: str | None = None) -> JobSnapshot | None:
         with self._session_factory.begin() as session:
-            now = _database_now(session)
-            statement = select(Job).where(Job.id == job_id)
+            # 加锁读取任务行时一并取回数据库时钟，取消时间戳不再单独查询。
+            statement = select(Job, func.now()).where(Job.id == job_id)
             if workspace_id is not None:
                 statement = statement.where(Job.workspace_id == workspace_id)
-            job = session.scalar(statement.with_for_update())
-            if job is None:
+            row = session.execute(statement.with_for_update()).first()
+            if row is None:
                 return None
+            job, now = row[0], row[1]
             if job.operation == "generate_series_batch":
                 children = session.scalars(select(Job).where(Job.parent_job_id == job.id,
                     Job.workspace_id == job.workspace_id).with_for_update()).all()
@@ -735,8 +736,9 @@ class SqlJobRepository:
 
         active_statuses = _ACTIVE_JOB_STATUSES
         with self._session_factory.begin() as session:
-            parent = session.scalar(
-                select(Job)
+            # 父任务加锁读取同时带回数据库时钟，取消时间戳不再单独查询。
+            row = session.execute(
+                select(Job, func.now())
                 .where(
                     Job.workspace_id == workspace_id,
                     Job.resource_id == series_id,
@@ -745,9 +747,10 @@ class SqlJobRepository:
                 .order_by(Job.created_at.desc())
                 .with_for_update()
                 .limit(1)
-            )
-            if parent is None:
+            ).first()
+            if row is None:
                 return []
+            parent, now = row[0], row[1]
             parent_run_id = parent.request_payload.get("run_id")
             if run_id is not None and parent_run_id != run_id:
                 return []
@@ -762,7 +765,6 @@ class SqlJobRepository:
                     .with_for_update()
                 )
             )
-            now = _database_now(session)
             terminal = {"succeeded", "failed", "cancelled"}
             if parent.status in terminal and any(job.id != parent.id for job in jobs):
                 parent.active_key = f"series:{parent.resource_id}:generate_series_batch"
