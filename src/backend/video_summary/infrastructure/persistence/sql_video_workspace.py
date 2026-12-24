@@ -584,14 +584,19 @@ class SqlVideoWorkspace:
             if isinstance(chapter, dict) and str(chapter.get("title", "")).strip()]
 
     def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
+        """Read the transcript header and its segments with the ownership check folded into one SELECT."""
         with self._sessions() as session:
-            header = session.execute(text("""SELECT v.title,v.content_version,t.duration_ms FROM transcripts t JOIN videos v ON v.id=t.video_id
-                JOIN series s ON s.id=v.series_id WHERE t.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
-            if header is None:
-                return None
-            segments = session.execute(text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
+            rows = session.execute(text("""SELECT v.title,t.content_version,t.duration_ms,g.start_ms,g.end_ms,g.text
+                FROM transcripts t JOIN videos v ON v.id=t.video_id
+                JOIN series s ON s.id=v.series_id
+                LEFT JOIN transcript_segments g ON g.video_id=t.video_id
+                WHERE t.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                ORDER BY g.ordinal"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
+        if not rows:
+            return None
+        header = rows[0]
         observe_video_version(video_id, header["content_version"])
-        return VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"], duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None), segments=[TranscriptSegmentDTO(start_seconds=row["start_ms"] / 1000, end_seconds=row["end_ms"] / 1000, text=row["text"]) for row in segments])
+        return VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"], duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None), segments=[TranscriptSegmentDTO(start_seconds=row["start_ms"] / 1000, end_seconds=row["end_ms"] / 1000, text=row["text"]) for row in rows if row["start_ms"] is not None])
 
     def get_video_chapter_cards(self, series_id: str, video_id: str) -> VideoChapterCardsDTO | None:
         """Read chapter cards without loading the transcript, which cards never use."""
