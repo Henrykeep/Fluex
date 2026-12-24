@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -104,7 +105,15 @@ class ExportSeriesArchive:
         """
         series = self._find_series(series_id)
         videos = _select_videos(series, set(video_ids or []))
-        exportable = {video.id: self._exportable_kinds(series.id, video.id) for video in videos}
+        presence_reader = getattr(self._workspace, "get_series_artifact_presence", None)
+        presence = presence_reader(series.id) if presence_reader is not None else None
+        if isinstance(presence, Mapping):
+            exportable = {
+                video.id: self._exportable_kinds_from_presence(presence.get(video.id))
+                for video in videos
+            }
+        else:
+            exportable = {video.id: self._exportable_kinds(series.id, video.id) for video in videos}
         result: list[SeriesExportKindAvailability] = []
         for kind in ("mixed", "knowledge-cards", "mindmaps", "srt"):
             missing = [
@@ -142,6 +151,22 @@ class ExportSeriesArchive:
                 continue
             entries.append((unique_filename(_entry_filename(index, video, export_kind), used), rendered))
         return entries
+
+    @staticmethod
+    def _exportable_kinds_from_presence(presence: dict[str, bool] | None) -> set[str]:
+        """批量存在性标记 → 可导出类型，判断口径与逐视频工具探针一致。"""
+        flags = presence or {}
+        has_transcript = bool(flags.get("has_transcript"))
+        kinds: set[str] = set()
+        if flags.get("has_summary") and has_transcript:
+            kinds.add("mixed")
+        if flags.get("has_cards"):
+            kinds.add("knowledge-cards")
+        if flags.get("has_mindmap"):
+            kinds.add("mindmaps")
+        if has_transcript and flags.get("has_transcript_segments"):
+            kinds.add("srt")
+        return kinds
 
     def _exportable_kinds(self, series_id: str, video_id: str) -> set[str]:
         """用一次工具状态探针判断该视频可导出哪些类型，不再逐个加载制品。

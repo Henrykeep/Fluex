@@ -226,6 +226,47 @@ class _LightMixedWorkspace(FakeWorkspace):
         raise AssertionError("mixed export must not load chapter transcripts")
 
 
+class _BatchPresenceWorkspace(FakeWorkspace):
+    """可用性判断必须走系列批量存在性探针，而不是逐视频读取。"""
+
+    def get_series_artifact_presence(self, series_id: str) -> dict[str, dict[str, bool]]:
+        presence: dict[str, dict[str, bool]] = {}
+        for video in self.series.videos:
+            transcript = self.transcripts.get(video.id)
+            cards = self.knowledge_cards.get(video.id)
+            presence[video.id] = {
+                "has_summary": video.id in self.summaries,
+                "has_cards": bool(cards and cards.cards),
+                "has_mindmap": video.id in self.mindmaps,
+                "has_transcript": transcript is not None,
+                "has_transcript_segments": bool(transcript and transcript.segments),
+            }
+        return presence
+
+    def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:
+        raise AssertionError("availability must use the series presence probe")
+
+    def has_video_transcript(self, series_id: str, video_id: str) -> bool:
+        raise AssertionError("availability must use the series presence probe")
+
+    def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
+        raise AssertionError("availability must use the series presence probe")
+
+
+def test_availability_prefers_the_series_presence_probe() -> None:
+    batch = ExportSeriesArchive(_BatchPresenceWorkspace()).availability("series-1")
+    fallback = ExportSeriesArchive(FakeWorkspace()).availability("series-1")
+
+    assert [
+        (item.kind, item.available, item.total, [missing.id for missing in item.missing])
+        for item in batch
+    ] == [
+        (item.kind, item.available, item.total, [missing.id for missing in item.missing])
+        for item in fallback
+    ]
+    assert [item.available for item in batch] == [1, 1, 1, 1]
+
+
 def test_mixed_export_uses_existence_checks_and_the_raw_summary_payload() -> None:
     workspace = _LightMixedWorkspace()
     use_case = ExportSeriesArchive(workspace)

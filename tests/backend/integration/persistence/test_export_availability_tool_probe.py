@@ -77,8 +77,8 @@ def test_availability_uses_one_tool_probe_per_video(stored_video, mysql_sessions
         stop()
 
     selects = _selects(statements)
-    # get_series 1 条 + 每个视频 1 条工具探针 + 1 条转写存在性；有转写头的视频再读 1 条分片。
-    assert len(selects) == 12
+    # get_series 1 条 + 系列批量存在性 1 条，查询数与视频数量无关。
+    assert len(selects) == 2
     by_kind = {item.kind: item for item in availability}
     assert all(item.total == 4 for item in by_kind.values())
     # 有转写但没总结的视频：mixed 依据 overview.generated（而非 available）判为缺失。
@@ -96,3 +96,67 @@ def test_availability_without_artifacts_reports_every_video_missing(stored_video
 
     assert [item.available for item in availability] == [0, 0, 0, 0]
     assert all(len(item.missing) == 1 and item.missing[0].id == video_id for item in availability)
+
+
+class _PerVideoReader:
+    """隐藏批量存在性能力，让可用性判断退回逐视频探针。"""
+
+    def __init__(self, workspace) -> None:
+        self._workspace = workspace
+
+    def __getattr__(self, name):
+        if name == "get_series_artifact_presence":
+            raise AttributeError(name)
+        return getattr(self._workspace, name)
+
+
+def test_series_artifact_presence_matches_per_video_probes(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    transcript_only_id = control.create_video(series_id=series_id, title="Transcript Only", source_kind="local")
+    bare_video_id = control.create_video(series_id=series_id, title="Bare", source_kind="local")
+    _seed_full_video(mysql_sessions, video_id=video_id)
+    _seed_transcript_without_segments(mysql_sessions, video_id=transcript_only_id)
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        presence = workspace.get_series_artifact_presence(series_id)
+    finally:
+        stop()
+
+    assert len(_selects(statements)) == 1
+    assert set(presence) == {video_id, transcript_only_id, bare_video_id}
+    for target in (video_id, transcript_only_id, bare_video_id):
+        tools = workspace.get_video_workspace_tools(series_id, target)
+        flags = presence[target]
+        assert flags["has_summary"] == tools.overview.generated
+        assert flags["has_cards"] == tools.knowledge_cards.generated
+        assert flags["has_mindmap"] == tools.mindmap.generated
+        assert flags["has_transcript"] == workspace.has_video_transcript(series_id, target)
+        transcript = workspace.get_video_transcript(series_id, target)
+        assert flags["has_transcript_segments"] == bool(transcript and transcript.segments)
+
+
+def test_availability_uses_the_batch_presence_probe_and_matches_the_per_video_path(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    transcript_only_id = control.create_video(series_id=series_id, title="Transcript Only", source_kind="local")
+    control.create_video(series_id=series_id, title="Bare", source_kind="local")
+    _seed_full_video(mysql_sessions, video_id=video_id)
+    _seed_transcript_without_segments(mysql_sessions, video_id=transcript_only_id)
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        availability = ExportSeriesArchive(workspace).availability(series_id)
+    finally:
+        stop()
+
+    assert len(_selects(statements)) == 2
+    reference = ExportSeriesArchive(_PerVideoReader(workspace)).availability(series_id)
+    assert [
+        (item.kind, item.available, item.total, [missing.id for missing in item.missing])
+        for item in availability
+    ] == [
+        (item.kind, item.available, item.total, [missing.id for missing in item.missing])
+        for item in reference
+    ]

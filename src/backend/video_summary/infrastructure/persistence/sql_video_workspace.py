@@ -519,6 +519,35 @@ class SqlVideoWorkspace:
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).scalar() is not None
 
+    def get_series_artifact_presence(self, series_id: str) -> dict[str, dict[str, bool]]:
+        """Batch probe the artifact flags behind export availability, one SELECT per series.
+
+        每个可见视频固定回传总结/知识卡/思维导图/转写头/转写分片五个存在性标记，
+        与 `get_video_workspace_tools` 的 EXISTS 探针以及 `has_video_transcript`
+        同源，供系列导出可用性一次性判断，避免逐视频查询。
+        """
+        with self._sessions() as session:
+            rows = session.execute(text("""SELECT v.id AS video_id,
+                EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
+                EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
+                EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap,
+                EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
+                EXISTS(SELECT 1 FROM transcript_segments g WHERE g.video_id=v.id) AS has_transcript_segments
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+        return {
+            row["video_id"]: {
+                "has_summary": bool(row["has_summary"]),
+                "has_cards": bool(row["has_cards"]),
+                "has_mindmap": bool(row["has_mindmap"]),
+                "has_transcript": bool(row["has_transcript"]),
+                "has_transcript_segments": bool(row["has_transcript_segments"]),
+            }
+            for row in rows
+        }
+
     def has_processed_video(self, series_id: str) -> bool:
         """Check whether any published series video has a summary, without loading cards."""
         with self._sessions() as session:
