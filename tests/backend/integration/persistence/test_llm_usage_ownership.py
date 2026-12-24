@@ -91,6 +91,36 @@ def test_new_usage_without_context_is_rejected(ledger):
         store.record(record(10))
 
 
+def test_summarize_reads_four_aggregates_and_buckets_hours_in_sql(mysql_sessions, ledger):
+    store, (owner, _member, _elsewhere), _ = ledger
+    base = datetime(2026, 1, 1, 10, 15, tzinfo=timezone.utc)
+    with bind_workspace_context(owner):
+        store.record(record(10, created_at=base))
+        store.record(record(20, "chat", created_at=base + timedelta(minutes=30)))
+        store.record(record(30, created_at=base + timedelta(hours=2)))
+
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = mysql_sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        summary = store.summarize(range_key="all", workspace_id=owner.workspace_id, actor_id=owner.actor_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 4
+    assert "DATE_FORMAT" in selects[3] and "GROUP BY" in selects[3]
+    assert summary.total == LlmUsageTotals(30, 30, 60)
+    assert [(item.started_at, item.generation_tokens, item.chat_tokens, item.total_tokens) for item in summary.timeline] == [
+        (base.replace(minute=0, second=0, microsecond=0), 10, 20, 30),
+        ((base + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0), 30, 0, 30),
+    ]
+
+
 def test_total_reads_one_aggregate_and_matches_summarize(mysql_sessions, ledger):
     store, (owner, member, _), _ = ledger
     for usage in [record(30), record(40, "chat")]:

@@ -125,13 +125,14 @@ class MySqlLlmUsageStore:
         clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
             actor_id=actor_id, now=now, operation_ids=operation_ids)
         with self._sessions() as session:
-            total = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
             categories = session.execute(text(f"SELECT category,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY category ORDER BY SUM(total_tokens) DESC"), params).all()
             providers = session.execute(text(f"SELECT provider,base_url,model,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY provider,base_url,model ORDER BY SUM(total_tokens) DESC"), params).all()
             recent = session.execute(text(f"SELECT created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens FROM llm_usage {clause} ORDER BY created_at DESC,id DESC LIMIT 50"), params).all()
-            rows = session.execute(text(f"SELECT created_at,category,total_tokens FROM llm_usage {clause} ORDER BY created_at,id"), params).all()
-        granularity, timeline = _build_timeline(list(rows))
-        return LlmUsageSummary(range_key, LlmUsageTotals(*(int(value) for value in total)),
+            rows = session.execute(text("SELECT DATE_FORMAT(created_at,'%Y-%m-%d %H:00:00') AS bucket,category,SUM(total_tokens) "
+                f"FROM llm_usage {clause} GROUP BY bucket,category ORDER BY bucket"), params).all()
+        granularity, timeline = _build_timeline(rows)
+        totals = LlmUsageTotals(*(sum(int(row[index]) for row in categories) for index in (1, 2, 3)))
+        return LlmUsageSummary(range_key, totals,
             [LlmUsageCategorySummary(row[0],*(int(value) for value in row[1:])) for row in categories],
             [LlmUsageProviderSummary(*row[:3],*(int(value) for value in row[3:])) for row in providers],
             [LlmUsageRecord(*row) for row in recent], granularity, timeline)
@@ -178,9 +179,11 @@ def _resolve_range_start(range_key: str, now: datetime) -> datetime | None:
 
 
 def _build_timeline(rows) -> tuple[str, list[LlmUsageTimelineBucket]]:
+    """Build hourly buckets from SQL hour+category groups instead of every ledger row."""
     buckets: dict[datetime, dict[str, int]] = defaultdict(lambda: {"generation": 0, "chat": 0})
-    for created_at, category, total in rows:
-        timestamp = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
-        bucket = timestamp.replace(minute=0, second=0, microsecond=0)
+    for bucket_value, category, total in rows:
+        if not isinstance(bucket_value, datetime):
+            bucket_value = datetime.strptime(str(bucket_value), "%Y-%m-%d %H:00:00")
+        bucket = bucket_value if bucket_value.tzinfo else bucket_value.replace(tzinfo=timezone.utc)
         buckets[bucket][str(category)] = buckets[bucket].get(str(category), 0) + int(total)
     return "hour", [LlmUsageTimelineBucket(started_at=key, generation_tokens=value.get("generation", 0), chat_tokens=value.get("chat", 0), total_tokens=sum(value.values())) for key, value in sorted(buckets.items())]
