@@ -377,6 +377,7 @@ class SeriesRetrievalService:
             )
             nodes = retriever.retrieve(query)
         active_video_ids: dict[object, set[str]] = {}
+        transcripts: dict[str, object] = {}
         hits: list[dict[str, object]] = []
         for item in nodes:
             metadata = dict(getattr(item.node, "metadata", {}) or {})
@@ -403,10 +404,10 @@ class SeriesRetrievalService:
                 "snippet": item.node.get_content(),
             }
             if hit["source_type"] == "transcript_chunk" and expand_context:
+                if hit["video_id"] not in transcripts:
+                    transcripts[hit["video_id"]] = self._workspace.get_video_transcript(series_id, hit["video_id"])
                 hit = _expand_transcript_hit(
-                    workspace=self._workspace,
-                    series_id=series_id,
-                    video_id=hit["video_id"],
+                    transcript=transcripts[hit["video_id"]],
                     hit=hit,
                     context_window_seconds=context_window_seconds,
                 )
@@ -1525,18 +1526,15 @@ def _read_signature_file(
 
 def _expand_transcript_hit(
     *,
-    workspace: VideoLibraryReader,
-    series_id: str,
-    video_id: str,
+    transcript: object,
     hit: dict[str, object],
     context_window_seconds: int,
 ) -> dict[str, object]:
     """对转写命中按 `context_window_seconds` 前后扩展，输出更完整的文本片段。
 
-    若命中缺少起止时间或转写读取失败，则原样返回 `hit`；
-    若窗口内没有任何分片，也保持原 hit 不变。
+    转写由调用方按视频取一次并传入；若命中缺少起止时间或转写缺失，
+    则原样返回 `hit`；若窗口内没有任何分片，也保持原 hit 不变。
     """
-    transcript = workspace.get_video_transcript(series_id, video_id)
     if transcript is None:
         return hit
     start = float(hit.get("start_seconds") or 0.0) - context_window_seconds
