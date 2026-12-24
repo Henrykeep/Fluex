@@ -618,10 +618,19 @@ class SqlJobRepository:
                         child.c.status.not_in(terminal)).exists(),
                 ).order_by(Job.created_at).limit(limit).with_for_update(skip_locked=True)
             ).all()
+            # 一次 IN 加锁取回全部待收尾父任务的子任务，替代逐父一次 SELECT。
+            # 父扫描用 skip_locked 保证各 worker 拿到的父集合互斥，子任务因此
+            # 互不重叠；子任务的加锁范围与逐父查询一致。
+            children_by_parent: dict[str, list[Job]] = {}
+            if rows:
+                for child_job in session.scalars(
+                    select(Job)
+                    .where(Job.parent_job_id.in_([parent.id for parent, _ in rows]))
+                    .with_for_update()
+                ).all():
+                    children_by_parent.setdefault(child_job.parent_job_id, []).append(child_job)
             for parent, now in rows:
-                children = session.scalars(
-                    select(Job).where(Job.parent_job_id == parent.id).with_for_update()
-                ).all()
+                children = children_by_parent.get(parent.id, [])
                 if not children:
                     continue
                 if any(child.status not in terminal for child in children):
