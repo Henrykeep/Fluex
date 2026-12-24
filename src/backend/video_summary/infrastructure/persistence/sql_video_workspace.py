@@ -1864,6 +1864,31 @@ class SqlVideoWorkspace:
                 series_id, header_rows, segment_rows, expand_chapters=False).items()
         }
 
+    def get_series_summary_contexts(self, series_id: str) -> dict[str, VideoSummaryDTO | None]:
+        """Batch-read every visible video's summary payload in one SELECT.
+
+        系列目录重建只需要每个视频的总结 payload 与标题：header 行每视频一行，
+        不触碰转写分片，返回 DTO 与 `get_video_summary_context` 逐字段一致。
+        """
+        with self._sessions() as session:
+            header_rows = session.execute(text("""SELECT v.id AS video_id,v.content_version,
+                su.title AS summary_title,su.payload AS summary_payload
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN summaries su ON su.video_id=v.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+        contexts: dict[str, VideoSummaryDTO | None] = {}
+        for header in header_rows:
+            video_id = header["video_id"]
+            if header["summary_payload"] is None:
+                contexts[video_id] = None
+                continue
+            observe_video_version(video_id, header["content_version"])
+            contexts[video_id] = VideoSummaryDTO(series_id=series_id, video_id=video_id,
+                title=header["summary_title"], summary=_json_object(header["summary_payload"]))
+        return contexts
+
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
         with self._sessions() as session:

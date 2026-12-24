@@ -97,6 +97,42 @@ def test_catalog_payload_uses_the_light_summary_read():
     assert entry["processed"] is True
 
 
+class _BatchSummaryContextWorkspace(_SummaryContextWorkspace):
+    """提供系列批量总结读取；逐视频读取必须不被调用。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.batch_calls: list[str] = []
+
+    def get_series_summary_contexts(self, series_id):
+        self.batch_calls.append(series_id)
+        return {
+            video.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=video.id,
+                title="Summary Title",
+                summary={
+                    "one_sentence_summary": "  One line.  ",
+                    "chapters": [{"title": " Intro "}, {"title": ""}, {"title": 123}, "not-a-chapter"],
+                },
+            )
+            for video in self._series.videos
+        }
+
+    def get_video_summary_context(self, series_id, video_id):
+        raise AssertionError("series summary batch reader must be preferred")
+
+
+def test_catalog_payload_prefers_the_series_summary_batch_reader():
+    workspace = _BatchSummaryContextWorkspace(_series())
+
+    payload = build_series_catalog_payload(workspace, "series-1")
+
+    reference = build_series_catalog_payload(_SummaryContextWorkspace(_series()), "series-1")
+    assert payload["videos"] == reference["videos"]
+    assert workspace.batch_calls == ["series-1"]
+
+
 def test_series_mindmap_reads_the_requested_series_directly():
     workspace = _SingleSeriesWorkspace(_series())
 
