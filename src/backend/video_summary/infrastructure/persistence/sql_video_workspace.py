@@ -152,41 +152,46 @@ class SqlVideoWorkspace:
         return WorkspaceDTO(id=row["id"], title=row["title"])
 
     def list_series(self) -> list[LibrarySeriesDTO]:
+        """Read every published series with its video cards in one query."""
         with self._sessions() as session:
-            series = session.execute(text("""SELECT s.id,s.title,s.source_kind,s.external_source_url,m.payload AS linked_payload
-                FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
-                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 ORDER BY s.position,s.created_at"""), {"workspace": self._workspace_id}).mappings().all()
-            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
+            rows = session.execute(text("""SELECT s.id AS series_id,s.title AS series_title,s.source_kind AS series_source_kind,s.external_source_url,m.payload AS linked_payload,
+                v.id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,mo.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
                 (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id AND a.kind='cover'
                     ORDER BY a.created_at DESC LIMIT 1) AS cover_sha,
                 (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id
                     AND a.kind='screenshot' AND a.blob_key LIKE :first ORDER BY a.created_at LIMIT 1) AS screenshot_sha
-                FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
+                FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
+                LEFT JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN media_objects mo ON mo.video_id=v.id AND mo.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
                 LEFT JOIN summaries su ON su.video_id=v.id
-                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL ORDER BY v.created_at"""), {"workspace": self._workspace_id, "first": "%/chapter-01.jpg"}).mappings().all()
-        by_series: dict[str, list[LibraryVideoCardDTO]] = {row["id"]: [] for row in series}
-        linked_videos: dict[tuple[str, str], LinkedVideo] = {}
-        for row in series:
-            for source in _linked_video_sources(row["linked_payload"]).values():
-                linked_videos[(row["id"], source.video_id)] = source
-        for video in videos:
-            source = linked_videos.get((video["series_id"], video["external_source_id"]))
-            by_series.setdefault(video["series_id"], []).append(
-                _library_video_card(video, source, video["cover_sha"] or video["screenshot_sha"])
-            )
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1
+                ORDER BY s.position,s.created_at,v.created_at"""), {"workspace": self._workspace_id, "first": "%/chapter-01.jpg"}).mappings().all()
+        series_rows: dict[str, Any] = {}
+        linked_videos: dict[str, dict[str, LinkedVideo]] = {}
+        by_series: dict[str, list[LibraryVideoCardDTO]] = {}
+        for row in rows:
+            if row["series_id"] not in series_rows:
+                series_rows[row["series_id"]] = row
+                linked_videos[row["series_id"]] = _linked_video_sources(row["linked_payload"])
+                by_series[row["series_id"]] = []
+            if row["id"] is not None:
+                by_series[row["series_id"]].append(
+                    _library_video_card(row, linked_videos[row["series_id"]].get(row["external_source_id"]),
+                        row["cover_sha"] or row["screenshot_sha"])
+                )
         return [
             LibrarySeriesDTO(
-                id=row["id"],
-                title=row["title"],
-                videos=by_series.get(row["id"], []),
-                is_linked=row["source_kind"] == "linked",
+                id=row["series_id"],
+                title=row["series_title"],
+                videos=by_series[series_id],
+                is_linked=row["series_source_kind"] == "linked",
                 is_agent_managed=bool(_json_object(row["linked_payload"]).get("is_agent_managed")) if row["linked_payload"] is not None else False,
                 source_url=row["external_source_url"] or "",
-                kind=("playground" if row["source_kind"] == "playground" else "bilibili_inbox" if row["source_kind"] == BILIBILI_INBOX_SOURCE_KIND else "standard"),
+                kind=("playground" if row["series_source_kind"] == "playground" else "bilibili_inbox" if row["series_source_kind"] == BILIBILI_INBOX_SOURCE_KIND else "standard"),
             )
-            for row in series
+            for series_id, row in series_rows.items()
         ]
 
     def get_video_card(self, series_id: str, video_id: str) -> LibraryVideoCardDTO | None:
@@ -212,37 +217,37 @@ class SqlVideoWorkspace:
         return _library_video_card(video, source, video["cover_sha"] or video["screenshot_sha"])
 
     def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
-        """Read one published series with its own videos, without scanning the workspace."""
+        """Read one published series with its own videos in a single query."""
         with self._sessions() as session:
-            series = session.execute(text("""SELECT s.id,s.title,s.source_kind,s.external_source_url,m.payload AS linked_payload
-                FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
-                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1
-                AND s.id=:series"""), {"workspace": self._workspace_id, "series": series_id}).mappings().first()
-            if series is None:
-                return None
-            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
+            rows = session.execute(text("""SELECT s.id AS series_id,s.title AS series_title,s.source_kind AS series_source_kind,s.external_source_url,m.payload AS linked_payload,
+                v.id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,mo.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,
                 (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id AND a.kind='cover'
                     ORDER BY a.created_at DESC LIMIT 1) AS cover_sha,
                 (SELECT a.sha256 FROM artifacts a WHERE a.workspace_id=:workspace AND a.video_id=v.id
                     AND a.kind='screenshot' AND a.blob_key LIKE :first ORDER BY a.created_at LIMIT 1) AS screenshot_sha
-                FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
+                FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
+                LEFT JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN media_objects mo ON mo.video_id=v.id AND mo.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
                 LEFT JOIN summaries su ON su.video_id=v.id
-                WHERE v.series_id=:series AND s.workspace_id=:workspace
-                AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1
+                AND s.id=:series
                 ORDER BY v.created_at"""), {"workspace": self._workspace_id, "series": series_id,
                 "first": "%/chapter-01.jpg"}).mappings().all()
+        if not rows:
+            return None
+        series = rows[0]
         linked_videos = _linked_video_sources(series["linked_payload"])
         return LibrarySeriesDTO(
-            id=series["id"],
-            title=series["title"],
-            videos=[_library_video_card(video, linked_videos.get(video["external_source_id"]),
-                video["cover_sha"] or video["screenshot_sha"]) for video in videos],
-            is_linked=series["source_kind"] == "linked",
+            id=series["series_id"],
+            title=series["series_title"],
+            videos=[_library_video_card(row, linked_videos.get(row["external_source_id"]),
+                row["cover_sha"] or row["screenshot_sha"]) for row in rows if row["id"] is not None],
+            is_linked=series["series_source_kind"] == "linked",
             is_agent_managed=bool(_json_object(series["linked_payload"]).get("is_agent_managed")) if series["linked_payload"] is not None else False,
             source_url=series["external_source_url"] or "",
-            kind=("playground" if series["source_kind"] == "playground" else "bilibili_inbox" if series["source_kind"] == BILIBILI_INBOX_SOURCE_KIND else "standard"),
+            kind=("playground" if series["series_source_kind"] == "playground" else "bilibili_inbox" if series["series_source_kind"] == BILIBILI_INBOX_SOURCE_KIND else "standard"),
         )
 
     def get_series_title(self, series_id: str) -> str | None:

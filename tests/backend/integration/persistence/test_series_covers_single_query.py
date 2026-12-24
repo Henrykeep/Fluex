@@ -60,8 +60,8 @@ def test_list_series_reads_covers_in_the_video_query(stored_video, mysql_session
         stop()
 
     selects = _selects(statements)
-    assert len(selects) == 2
-    assert selects[1].count("FROM artifacts") == 2
+    assert len(selects) == 1
+    assert selects[0].count("FROM artifacts") == 2
     cards = {card.id: card for item in series_list for card in item.videos}
     assert cards[video_id].cover_url.endswith("v=" + "2" * 12)
     assert cards[second_video_id].cover_url.endswith("v=" + "4" * 12)
@@ -81,8 +81,8 @@ def test_get_series_reads_covers_in_the_video_query(stored_video, mysql_sessions
         stop()
 
     selects = _selects(statements)
-    assert len(selects) == 2
-    assert selects[1].count("FROM artifacts") == 2
+    assert len(selects) == 1
+    assert selects[0].count("FROM artifacts") == 2
     cards = {card.id: card for card in series.videos}
     assert cards[video_id].cover_url.endswith("v=" + "2" * 12)
     assert cards[second_video_id].cover_url.endswith("v=" + "4" * 12)

@@ -52,7 +52,7 @@ def test_series_catalog_reads_summary_rows_without_transcripts(stored_video, mys
 
     selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
     assert not any("transcript_segments" in item for item in selects)
-    assert len(selects) == 4  # 系列/视频 2 条（封面已并入视频查询）+ 每个视频 1 条总结行
+    assert len(selects) == 3  # 系列/视频合并 1 条 + 每个视频 1 条总结行
     assert catalog["series_title"] == "Series"
     entries = {entry["video_id"]: entry for entry in catalog["videos"]}
     assert set(entries) == {video_id, second_video_id}
