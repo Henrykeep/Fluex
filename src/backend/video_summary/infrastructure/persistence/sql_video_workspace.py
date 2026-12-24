@@ -473,10 +473,10 @@ class SqlVideoWorkspace:
             {'video': video_id, 'workspace': self._workspace_id}).first()
         if row is None:
             raise LookupError('Video does not exist.')
-        digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
         with source_path.open('rb') as stream:
             staged = self._blobs.put_staging(job_id=f'artifact{video_id}', source=stream, content_type=media_type)
-        reference = self._blobs.commit(staged, object_key=f'artifacts/{video_id}/{kind}/{digest}/{source_path.name}')
+        # put_staging 在流式写入时已计算整份内容的 SHA-256，对象键直接复用，避免再次整读源文件。
+        reference = self._blobs.commit(staged, object_key=f'artifacts/{video_id}/{kind}/{staged.sha256}/{source_path.name}')
         require_execution_lease(session, self._workspace_id)
         existing = session.execute(text('SELECT id FROM artifacts WHERE blob_key=:key'), {'key': reference.key}).scalar()
         if existing is None:
@@ -561,10 +561,9 @@ class SqlVideoWorkspace:
         version = row[0] if content_version is None else content_version
         references: dict[str, Any] = {}
         for source_path in source_paths:
-            digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
             with source_path.open('rb') as stream:
                 staged = self._blobs.put_staging(job_id=f'artifact{video_id}', source=stream, content_type=media_type)
-            reference = self._blobs.commit(staged, object_key=f'artifacts/{video_id}/{kind}/{digest}/{source_path.name}')
+            reference = self._blobs.commit(staged, object_key=f'artifacts/{video_id}/{kind}/{staged.sha256}/{source_path.name}')
             references.setdefault(reference.key, reference)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
