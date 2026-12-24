@@ -423,6 +423,43 @@ class SqlVideoWorkspace:
                 WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace ORDER BY a.blob_key"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id}).mappings().all()
         return [self._blobs.materialize(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]), task_dir=self._cache_root / "artifacts" / video_id / kind, filename=Path(row["blob_key"]).name) for row in rows]
 
+    def materialize_artifacts(self, *, video_id: str, kind: str, filenames: list[str]) -> dict[str, Path | None]:
+        """一次查询物化多个制品文件；口径与 `materialize_artifact` 一致。
+
+        仅接受不含路径分隔符的文件名；同一文件名存在多个版本时取最新创建
+        的一条。未请求的文件只出现在元数据行里、不做文件物化；缺失、非法
+        文件名与 blob 校验失败都返回 `None`。
+        """
+        requested: list[str] = []
+        for filename in filenames:
+            if Path(filename).name == filename and filename not in requested:
+                requested.append(filename)
+        if not requested:
+            return {}
+        with self._sessions() as session:
+            rows = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
+                JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace
+                ORDER BY a.created_at DESC"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id}).mappings().all()
+        newest: dict[str, Any] = {}
+        for row in rows:
+            newest.setdefault(Path(row["blob_key"]).name, row)
+        resolved: dict[str, Path | None] = {}
+        for filename in requested:
+            row = newest.get(filename)
+            if row is None:
+                resolved[filename] = None
+                continue
+            try:
+                resolved[filename] = self._blobs.materialize(
+                    BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]),
+                    task_dir=self._cache_root / "artifacts" / video_id / kind,
+                    filename=filename,
+                )
+            except BlobStoreError:
+                resolved[filename] = None
+        return resolved
+
     def save_generated_artifact(self, *, video_id: str, kind: str, source_path: Path, media_type: str, content_version: int | None = None, session=None) -> str:
         """Commit an independent generated asset before its processing directory is removed."""
         if session is None:

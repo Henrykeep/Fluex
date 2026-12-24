@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from io import BytesIO
 import logging
 import json
@@ -1420,18 +1421,26 @@ def export_video_courseware_pdf(series_id: str, video_id: str, container: Worksp
     if deck is None:
         raise HTTPException(status_code=404, detail=f"courseware not found for video '{series_id}/{video_id}'")
     slides = deck.get("slides") if isinstance(deck.get("slides"), list) else []
-    slide_paths = []
+    filenames: list[str] = []
     for item in slides:
         if not isinstance(item, dict):
             continue
         filename = str(item.get("image_filename") or "")
-        if not filename:
-            continue
-        materialized = container.linked_series_workspace.materialize_artifact(
-            video_id=video_id,
-            kind="courseware_slide",
-            filename=filename,
-        )
+        if filename:
+            filenames.append(filename)
+    # SQL 工作区一次查询取回全部幻灯片元数据；其他实现缺失批量能力时逐文件读取。
+    workspace = container.linked_series_workspace
+    batch = getattr(workspace, "materialize_artifacts", None)
+    resolved = batch(video_id=video_id, kind="courseware_slide", filenames=filenames) if callable(batch) else None
+    if not isinstance(resolved, Mapping):
+        resolved = {
+            filename: workspace.materialize_artifact(
+                video_id=video_id, kind="courseware_slide", filename=filename)
+            for filename in filenames
+        }
+    slide_paths = []
+    for filename in filenames:
+        materialized = resolved.get(filename)
         if materialized is not None and materialized.is_file():
             slide_paths.append(materialized)
     if not slide_paths:
