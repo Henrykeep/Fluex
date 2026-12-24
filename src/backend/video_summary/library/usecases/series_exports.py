@@ -104,12 +104,13 @@ class ExportSeriesArchive:
         """
         series = self._find_series(series_id)
         videos = _select_videos(series, set(video_ids or []))
+        exportable = {video.id: self._exportable_kinds(series.id, video.id) for video in videos}
         result: list[SeriesExportKindAvailability] = []
         for kind in ("mixed", "knowledge-cards", "mindmaps", "srt"):
             missing = [
                 SeriesExportMissingVideo(id=video.id, title=video.title)
                 for video in videos
-                if not self._has_video_export(series.id, video.id, kind)
+                if kind not in exportable[video.id]
             ]
             result.append(SeriesExportKindAvailability(
                 kind=kind,
@@ -142,19 +143,28 @@ class ExportSeriesArchive:
             entries.append((unique_filename(_entry_filename(index, video, export_kind), used), rendered))
         return entries
 
-    def _has_video_export(self, series_id: str, video_id: str, export_kind: str) -> bool:
-        if export_kind == "srt":
+    def _exportable_kinds(self, series_id: str, video_id: str) -> set[str]:
+        """用一次工具状态探针判断该视频可导出哪些类型，不再逐个加载制品。
+
+        工具状态查询已包含总结/知识卡/思维导图的存在性；srt 额外要求至少
+        一个转写分片，转写存在时再加载一次片段确认。
+        """
+        tools = self._workspace.get_video_workspace_tools(series_id, video_id)
+        if tools is None:
+            return set()
+        kinds: set[str] = set()
+        has_transcript = self._workspace.has_video_transcript(series_id, video_id)
+        if tools.overview.generated and has_transcript:
+            kinds.add("mixed")
+        if tools.knowledge_cards.generated:
+            kinds.add("knowledge-cards")
+        if tools.mindmap.generated:
+            kinds.add("mindmaps")
+        if has_transcript:
             transcript = self._workspace.get_video_transcript(series_id, video_id)
-            return transcript is not None and bool(transcript.segments)
-        if export_kind == "mixed":
-            return (
-                self._workspace.has_video_summary(series_id, video_id)
-                and self._workspace.has_video_transcript(series_id, video_id)
-            )
-        if export_kind == "knowledge-cards":
-            cards = self._workspace.get_video_knowledge_cards(series_id, video_id)
-            return cards is not None and bool(cards.cards)
-        return self._workspace.get_video_mindmap(series_id, video_id) is not None
+            if transcript is not None and transcript.segments:
+                kinds.add("srt")
+        return kinds
 
     def _render_video_export(self, series_id: str, video_id: str, export_kind: str) -> str | None:
         if export_kind == "srt":

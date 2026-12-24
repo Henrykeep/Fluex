@@ -14,6 +14,8 @@ from backend.video_summary.library.models import (
     VideoMindmapDTO,
     VideoSummaryDTO,
     VideoTranscriptDTO,
+    VideoWorkspaceToolsDTO,
+    WorkspaceToolDTO,
 )
 from backend.video_summary.library.usecases import ExportSeriesArchive
 
@@ -197,6 +199,23 @@ class FakeWorkspace:
 
     def get_video_mindmap(self, series_id: str, video_id: str) -> VideoMindmapDTO | None:
         return self.mindmaps.get(video_id)
+
+    def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:
+        if video_id not in {card.id for card in self.series.videos}:
+            return None
+        tool = lambda name, generated: WorkspaceToolDTO(
+            id=name, title=name, available=True, generated=generated,
+            status="ready" if generated else "pending")
+        return VideoWorkspaceToolsDTO(
+            series_id=series_id,
+            video_id=video_id,
+            overview=tool("overview", video_id in self.summaries),
+            knowledge_cards=tool("knowledge-cards", video_id in self.knowledge_cards),
+            mindmap=tool("mindmap", video_id in self.mindmaps),
+            notes=tool("notes", False),
+            preview=tool("preview", False),
+            ai_todo="",
+        )
 
 
 class _LightMixedWorkspace(FakeWorkspace):
