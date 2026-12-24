@@ -1096,15 +1096,31 @@ class SqlJobRepository:
         if not rows:
             return
         now = rows[0][1]
+        # 尝试记录与各任务下一条事件序号各用一条查询取回，替代逐任务两条查询。
+        # 任务行已在扫描语句里加锁，同事务内按 max(sequence)+1 编号不会与他人竞争。
+        job_ids = [job.id for job, _ in rows]
+        attempts = {
+            (attempt.job_id, attempt.attempt_no): attempt
+            for attempt in session.scalars(
+                select(JobAttempt).where(JobAttempt.job_id.in_(job_ids))
+            ).all()
+        }
+        next_sequences = {
+            event_job_id: (max_sequence or 0) + 1
+            for event_job_id, max_sequence in session.execute(
+                select(JobEvent.job_id, func.max(JobEvent.sequence))
+                .where(JobEvent.job_id.in_(job_ids))
+                .group_by(JobEvent.job_id)
+            ).all()
+        }
         for job, _ in rows:
-            attempt = session.scalar(
-                select(JobAttempt).where(JobAttempt.job_id == job.id, JobAttempt.attempt_no == job.attempt_count)
-            )
+            attempt = attempts.get((job.id, job.attempt_count))
             if attempt is not None and attempt.finished_at is None:
                 attempt.finished_at = now
                 attempt.outcome = "lost_lease"
                 attempt.failure_code = "lease_lost"
                 attempt.failure_detail = "Worker lease expired."
+            sequence = next_sequences.get(job.id, 1)
             job.claimed_by = None
             job.lease_token = None
             job.lease_expires_at = None
@@ -1112,18 +1128,18 @@ class SqlJobRepository:
                 job.status = "cancelled"
                 job.active_key = None
                 job.finished_at = now
-                self._append_event(session, job.id, "cancelled", "cancelled", None, "Worker lease 过期后确认取消")
+                self._append_event(session, job.id, "cancelled", "cancelled", None, "Worker lease 过期后确认取消", sequence=sequence)
             elif job.attempt_count < job.max_attempts:
                 job.status = "retrying"
                 job.available_at = now
-                self._append_event(session, job.id, "retrying", "lease_recovered", None, "Worker lease 已过期，任务将重试")
+                self._append_event(session, job.id, "retrying", "lease_recovered", None, "Worker lease 已过期，任务将重试", sequence=sequence)
             else:
                 job.status = "failed"
                 job.active_key = None
                 job.finished_at = now
                 job.failure_code = "lease_lost"
                 job.failure_detail = "Worker lease expired and retry budget is exhausted."
-                self._append_event(session, job.id, "failed", "lease_lost", None, job.failure_detail)
+                self._append_event(session, job.id, "failed", "lease_lost", None, job.failure_detail, sequence=sequence)
 
     @staticmethod
     def _append_event(
