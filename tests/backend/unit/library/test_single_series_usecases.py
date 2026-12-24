@@ -123,6 +123,46 @@ class _BatchSummaryContextWorkspace(_SummaryContextWorkspace):
         raise AssertionError("series summary batch reader must be preferred")
 
 
+class _PartialBatchSummaryWorkspace(_SummaryContextWorkspace):
+    """批量结果缺少某个视频时，该视频退回逐视频读取。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.single_calls: list[str] = []
+
+    def get_series_summary_contexts(self, series_id):
+        video = self._series.videos[0]
+        return {
+            video.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=video.id,
+                title="Batch Title",
+                summary={"one_sentence_summary": "Batch line."},
+            )
+        }
+
+    def get_video_summary_context(self, series_id, video_id):
+        self.single_calls.append(video_id)
+        return super().get_video_summary_context(series_id, video_id)
+
+
+def test_catalog_payload_falls_back_for_videos_missing_from_the_batch():
+    videos = [
+        LibraryVideoCardDTO(id="video-1", title="Video 1", source_name="video-1.mp4", processed=True, status="ready"),
+        LibraryVideoCardDTO(id="video-2", title="Video 2", source_name="video-2.mp4", processed=True, status="ready"),
+    ]
+    workspace = _PartialBatchSummaryWorkspace(_series(videos))
+
+    payload = build_series_catalog_payload(workspace, "series-1")
+
+    entries = {entry["video_id"]: entry for entry in payload["videos"]}
+    assert workspace.single_calls == ["video-2"]
+    assert entries["video-1"]["title"] == "Batch Title"
+    assert entries["video-1"]["one_sentence_summary"] == "Batch line."
+    assert entries["video-2"]["title"] == "Summary Title"
+    assert entries["video-2"]["one_sentence_summary"] == "One line."
+
+
 def test_catalog_payload_prefers_the_series_summary_batch_reader():
     workspace = _BatchSummaryContextWorkspace(_series())
 

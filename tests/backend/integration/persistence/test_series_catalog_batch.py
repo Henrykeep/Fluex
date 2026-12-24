@@ -4,6 +4,7 @@ import json
 
 from sqlalchemy import event, text
 
+from backend.video_summary.infrastructure.persistence import sql_video_workspace
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.library.usecases.series_synopsis_generation import build_series_catalog_payload
 
@@ -44,13 +45,16 @@ class _PerVideoReader:
         return getattr(self._workspace, name)
 
 
-def test_series_summary_contexts_match_individual_reads(stored_video, mysql_sessions):
+def test_series_summary_contexts_match_individual_reads(stored_video, mysql_sessions, monkeypatch):
     workspace, series_id, video_id = stored_video
     control = SqlControlPlaneRepository(mysql_sessions)
     second_id = control.create_video(series_id=series_id, title="Second", source_kind="local")
     bare_id = control.create_video(series_id=series_id, title="Bare", source_kind="local")
     _seed_summary(mysql_sessions, video_id=video_id, sentence="First.")
     _seed_summary(mysql_sessions, video_id=second_id, sentence="Second.")
+    observed: list[tuple[str, int]] = []
+    monkeypatch.setattr(sql_video_workspace, "observe_video_version",
+        lambda observed_video, version: observed.append((observed_video, version)))
 
     statements, stop = _record(mysql_sessions.kw["bind"])
     try:
@@ -60,8 +64,13 @@ def test_series_summary_contexts_match_individual_reads(stored_video, mysql_sess
 
     assert len(_selects(statements)) == 1
     assert set(contexts) == {video_id, second_id, bare_id}
+    batch_observed = list(observed)
+    observed.clear()
     for target in (video_id, second_id, bare_id):
         assert contexts[target] == workspace.get_video_summary_context(series_id, target)
+    # 版本观察与逐视频读取同源（videos.content_version），无总结视频不观察。
+    assert sorted(observed) == sorted(batch_observed)
+    assert {video for video, _ in batch_observed} == {video_id, second_id}
 
 
 def test_catalog_rebuild_uses_one_batch_read_and_matches_the_per_video_path(stored_video, mysql_sessions):

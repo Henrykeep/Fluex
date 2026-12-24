@@ -43,11 +43,11 @@ def build_series_catalog_payload(
     videos: list[dict[str, object]] = []
     # SQL 工作区提供单条 SELECT 的系列总结批量读取；其他实现缺失时退回逐视频读取。
     reader = getattr(workspace, "get_series_summary_contexts", None)
-    summaries = reader(series_id) if reader is not None else None
+    summaries = reader(series_id) if callable(reader) else None
     use_batch = isinstance(summaries, Mapping)
     for video in series.videos:
-        if use_batch:
-            summary = summaries.get(video.id)
+        if use_batch and video.id in summaries:
+            summary = summaries[video.id]
         else:
             summary = workspace.get_video_summary_context(series_id, video.id)
         if summary is None:
