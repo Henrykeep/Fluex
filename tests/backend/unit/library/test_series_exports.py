@@ -327,3 +327,72 @@ def test_mixed_export_uses_existence_checks_and_the_raw_summary_payload() -> Non
 
     archive = use_case.run("series-1", "mixed")
     assert "查看本章原文" in _read_zip(archive.content)["01-第一讲-AI概括混合.md"]
+
+
+class _BatchKindExportWorkspace(FakeWorkspace):
+    """knowledge-cards / mindmaps 导出必须走系列批量制品读取。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kind_batch_calls: list[tuple[str, str, list[str]]] = []
+
+    def get_series_video_knowledge_cards(self, series_id: str, video_ids=None):
+        ids = list(video_ids or [video.id for video in self.series.videos])
+        self.kind_batch_calls.append(("knowledge-cards", series_id, ids))
+        return {video_id: self.knowledge_cards.get(video_id) for video_id in ids}
+
+    def get_series_video_mindmaps(self, series_id: str, video_ids=None):
+        ids = list(video_ids or [video.id for video in self.series.videos])
+        self.kind_batch_calls.append(("mindmaps", series_id, ids))
+        return {video_id: self.mindmaps.get(video_id) for video_id in ids}
+
+    def get_video_knowledge_cards(self, series_id: str, video_id: str) -> VideoKnowledgeCardsDTO | None:
+        raise AssertionError("knowledge-cards export must use the series batch reader")
+
+    def get_video_mindmap(self, series_id: str, video_id: str) -> VideoMindmapDTO | None:
+        raise AssertionError("mindmaps export must use the series batch reader")
+
+
+class _EmptyKindBatchWorkspace(FakeWorkspace):
+    """批量结果缺席的视频必须逐视频回退，产物与纯逐视频路径一致。"""
+
+    def get_series_video_knowledge_cards(self, series_id: str, video_ids=None):
+        return {}
+
+    def get_series_video_mindmaps(self, series_id: str, video_ids=None):
+        return {}
+
+
+def test_kind_exports_prefer_the_series_batch_reader() -> None:
+    workspace = _BatchKindExportWorkspace()
+    use_case = ExportSeriesArchive(workspace)
+
+    cards = use_case.run("series-1", "knowledge-cards")
+    mindmaps = use_case.run("series-1", "mindmaps")
+
+    reference = ExportSeriesArchive(FakeWorkspace())
+    assert _read_zip(cards.content) == _read_zip(reference.run("series-1", "knowledge-cards").content)
+    assert _read_zip(mindmaps.content) == _read_zip(reference.run("series-1", "mindmaps").content)
+    assert workspace.kind_batch_calls == [
+        ("knowledge-cards", "series-1", ["video-1", "video-2"]),
+        ("mindmaps", "series-1", ["video-1", "video-2"]),
+    ]
+
+
+def test_kind_exports_remember_the_selected_videos_for_the_batch_reader() -> None:
+    workspace = _BatchKindExportWorkspace()
+
+    cards = ExportSeriesArchive(workspace).run("series-1", "knowledge-cards", video_ids=["video-1"])
+
+    assert workspace.kind_batch_calls == [("knowledge-cards", "series-1", ["video-1"])]
+    assert list(_read_zip(cards.content)) == ["01-第一讲-知识卡片.md"]
+
+
+def test_kind_exports_fall_back_per_video_when_the_batch_is_missing_entries() -> None:
+    reference = ExportSeriesArchive(FakeWorkspace())
+
+    cards = ExportSeriesArchive(_EmptyKindBatchWorkspace()).run("series-1", "knowledge-cards")
+    mindmaps = ExportSeriesArchive(_EmptyKindBatchWorkspace()).run("series-1", "mindmaps")
+
+    assert _read_zip(cards.content) == _read_zip(reference.run("series-1", "knowledge-cards").content)
+    assert _read_zip(mindmaps.content) == _read_zip(reference.run("series-1", "mindmaps").content)

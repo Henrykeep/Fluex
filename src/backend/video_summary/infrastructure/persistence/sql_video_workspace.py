@@ -548,6 +548,79 @@ class SqlVideoWorkspace:
             for row in rows
         }
 
+    def get_series_video_knowledge_cards(
+        self,
+        series_id: str,
+        video_ids: list[str] | None = None,
+    ) -> dict[str, VideoKnowledgeCardsDTO]:
+        """Batch-read every visible video's knowledge cards in one SELECT.
+
+        `video_ids` 为 `None` 时覆盖全部可见视频；传入列表时只限定这些视频。
+        每个可见视频都返回一份 DTO（没有卡片时 `cards` 为空列表），与逐视频
+        `get_video_knowledge_cards` 逐字段一致；系列不存在、没有可见视频或
+        `video_ids` 为空列表时返回空映射。
+        """
+        if video_ids is not None and not video_ids:
+            return {}
+        restriction = "" if video_ids is None else " AND v.id IN :video_ids"
+        params: dict[str, object] = {"series": series_id, "workspace": self._workspace_id}
+        if video_ids is not None:
+            params["video_ids"] = list(video_ids)
+        statement = text(f"""SELECT v.id AS video_id,v.title,kc.id AS card_id,kc.title AS card_title,kc.kind,kc.summary,kc.details,kc.tags,kc.keywords,kc.related_card_ids
+            FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+            LEFT JOIN knowledge_cards kc ON kc.video_id=v.id
+            WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{restriction}
+            ORDER BY v.created_at,kc.ordinal""")
+        if video_ids is not None:
+            statement = statement.bindparams(bindparam("video_ids", expanding=True))
+        with self._sessions() as session:
+            rows = session.execute(statement, params).mappings().all()
+        cards_by_video: dict[str, list[KnowledgeCardDTO]] = {}
+        titles: dict[str, str] = {}
+        for row in rows:
+            titles.setdefault(row["video_id"], row["title"])
+            bucket = cards_by_video.setdefault(row["video_id"], [])
+            if row["card_id"] is not None:
+                bucket.append(KnowledgeCardDTO(id=row["card_id"], title=row["card_title"], kind=row["kind"], summary=row["summary"], details=row["details"], tags=_json_list(row["tags"]), keywords=_json_list(row["keywords"]), related_card_ids=_json_list(row["related_card_ids"])))
+        return {
+            video_id: VideoKnowledgeCardsDTO(series_id=series_id, video_id=video_id, title=title, cards=cards_by_video[video_id])
+            for video_id, title in titles.items()
+        }
+
+    def get_series_video_mindmaps(
+        self,
+        series_id: str,
+        video_ids: list[str] | None = None,
+    ) -> dict[str, VideoMindmapDTO | None]:
+        """Batch-read every visible video's mindmap in one SELECT.
+
+        `video_ids` 为 `None` 时覆盖全部可见视频；传入列表时只限定这些视频。
+        没有思维导图的视频映射值为 `None`，与 `get_video_mindmap` 的缺失语义
+        一致；系列不存在、没有可见视频或 `video_ids` 为空列表时返回空映射。
+        """
+        if video_ids is not None and not video_ids:
+            return {}
+        restriction = "" if video_ids is None else " AND v.id IN :video_ids"
+        params: dict[str, object] = {"series": series_id, "workspace": self._workspace_id}
+        if video_ids is not None:
+            params["video_ids"] = list(video_ids)
+        statement = text(f"""SELECT v.id AS video_id,v.title,m.payload
+            FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+            LEFT JOIN mindmaps m ON m.video_id=v.id
+            WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{restriction}
+            ORDER BY v.created_at""")
+        if video_ids is not None:
+            statement = statement.bindparams(bindparam("video_ids", expanding=True))
+        with self._sessions() as session:
+            rows = session.execute(statement, params).mappings().all()
+        return {
+            row["video_id"]: (
+                None if row["payload"] is None
+                else VideoMindmapDTO(series_id=series_id, video_id=row["video_id"], title=row["title"], mindmap=_json_object(row["payload"]))
+            )
+            for row in rows
+        }
+
     def has_processed_video(self, series_id: str) -> bool:
         """Check whether any published series video has a summary, without loading cards."""
         with self._sessions() as session:

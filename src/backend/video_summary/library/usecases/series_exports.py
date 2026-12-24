@@ -161,22 +161,39 @@ class ExportSeriesArchive:
         export_kind: str,
         selected_ids: set[str],
     ) -> Mapping[str, dict[str, object]] | None:
-        """mixed/srt 按系列批量读取总结与转写，缺批量能力时返回 None 逐视频读取。
+        """按导出类型整系列批量读取制品，缺批量能力时返回 None 逐视频读取。
 
-        打包全程固定 3 条 SELECT（get_series + header + 分片），与待导出
-        视频数量无关；逐视频路径在 mixed 下每视频需要 2 条、srt 下每视频
-        1 条。
+        mixed/srt 一次读总结与转写（get_series + header + 分片共 3 条 SELECT）；
+        knowledge-cards / mindmaps 各用一条系列 SELECT（连同 get_series 共 2 条），
+        均与待导出视频数量无关。逐视频路径在 mixed 下每视频 2 条，其余三种
+        类型每视频 1 条。
         """
-        if export_kind not in {"mixed", "srt"}:
-            return None
-        reader = getattr(self._workspace, "get_series_summary_transcript", None)
-        if not callable(reader):
-            return None
         video_ids = [video.id for video in series.videos if not selected_ids or video.id in selected_ids]
         if not video_ids:
             return None
-        batch = reader(series.id, video_ids=video_ids)
-        return batch if isinstance(batch, Mapping) else None
+        if export_kind in {"mixed", "srt"}:
+            reader = getattr(self._workspace, "get_series_summary_transcript", None)
+            if not callable(reader):
+                return None
+            batch = reader(series.id, video_ids=video_ids)
+            return batch if isinstance(batch, Mapping) else None
+        if export_kind == "knowledge-cards":
+            reader = getattr(self._workspace, "get_series_video_knowledge_cards", None)
+            if not callable(reader):
+                return None
+            cards = reader(series.id, video_ids=video_ids)
+            if not isinstance(cards, Mapping):
+                return None
+            return {video_id: {"knowledge_cards": item} for video_id, item in cards.items()}
+        if export_kind == "mindmaps":
+            reader = getattr(self._workspace, "get_series_video_mindmaps", None)
+            if not callable(reader):
+                return None
+            mindmaps = reader(series.id, video_ids=video_ids)
+            if not isinstance(mindmaps, Mapping):
+                return None
+            return {video_id: {"mindmap": item} for video_id, item in mindmaps.items()}
+        return None
 
     @staticmethod
     def _exportable_kinds_from_presence(presence: dict[str, bool] | None) -> set[str]:
@@ -242,12 +259,18 @@ class ExportSeriesArchive:
             return render_mixed_overview_markdown(summary.summary, _transcript_payload(transcript))
 
         if export_kind == "knowledge-cards":
-            cards = self._workspace.get_video_knowledge_cards(series_id, video_id)
+            cards = (
+                pair["knowledge_cards"] if pair is not None and "knowledge_cards" in pair
+                else self._workspace.get_video_knowledge_cards(series_id, video_id)
+            )
             if cards is None or not cards.cards:
                 return None
             return render_knowledge_cards_markdown(_knowledge_cards_payload(cards))
 
-        mindmap = self._workspace.get_video_mindmap(series_id, video_id)
+        mindmap = (
+            pair["mindmap"] if pair is not None and "mindmap" in pair
+            else self._workspace.get_video_mindmap(series_id, video_id)
+        )
         if mindmap is None:
             return None
         return _render_mindmap_markdown(mindmap.mindmap).strip() + "\n"
