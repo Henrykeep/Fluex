@@ -58,3 +58,38 @@ def test_search_reuses_loaded_index_until_generation_changes(stored_video, tmp_p
     third = _search(service, series_id, "beta marker")
     assert third["hits"] and all("beta marker" in hit["text"] for hit in third["hits"])
     assert [path for path, _ in opens] == [str(generation_a), str(generation_b)]
+
+
+def _counting_opens(monkeypatch):
+    opens = []
+    original_table_exists = retrieval_module._table_exists
+
+    def counting_table_exists(db_uri, table_name):
+        opens.append(str(db_uri))
+        return original_table_exists(db_uri, table_name)
+
+    monkeypatch.setattr(retrieval_module, "_table_exists", counting_table_exists)
+    return opens
+
+
+def test_invalidate_forces_the_next_search_to_reload(stored_video, tmp_path, monkeypatch):
+    workspace, series_id, video_id = stored_video
+    workspace.create_video_note(series_id, video_id, title="Note", content="alpha marker", source="manual")
+    embed = MockEmbedding(embed_dim=32)
+    generation = tmp_path / "generation-a"
+    SeriesRetrievalService(workspace=workspace, db_uri=str(generation), embed_model=embed).refresh_all()
+    opens = _counting_opens(monkeypatch)
+    service = SeriesRetrievalService(
+        workspace=workspace,
+        db_uri=str(tmp_path / "unused-base"),
+        embed_model=embed,
+        schedule_refresh=lambda: None,
+        index_location=lambda: generation,
+    )
+
+    _search(service, series_id, "alpha marker")
+    service.invalidate()
+    reloaded = _search(service, series_id, "alpha marker")
+
+    assert reloaded["hits"] and all("alpha marker" in hit["text"] for hit in reloaded["hits"])
+    assert opens == [str(generation), str(generation)]

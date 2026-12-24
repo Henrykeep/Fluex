@@ -53,13 +53,22 @@ def _seed_transcript_without_segments(mysql_sessions, *, video_id: str) -> None:
             {"video": video_id})
 
 
+def _seed_transcript_only(mysql_sessions, *, video_id: str) -> None:
+    """只有转写头、没有总结：mixed 必须按 generated 而非 available 判定为缺失。"""
+    with mysql_sessions.begin() as session:
+        session.execute(text("INSERT INTO transcripts (video_id,content_version,language,source_type) VALUES (:video,1,'zh','asr')"),
+            {"video": video_id})
+
+
 def test_availability_uses_one_tool_probe_per_video(stored_video, mysql_sessions):
     workspace, series_id, video_id = stored_video
     control = SqlControlPlaneRepository(mysql_sessions)
     transcript_only_id = control.create_video(series_id=series_id, title="Transcript Only", source_kind="local")
     bare_video_id = control.create_video(series_id=series_id, title="Bare", source_kind="local")
+    no_summary_id = control.create_video(series_id=series_id, title="No Summary", source_kind="local")
     _seed_full_video(mysql_sessions, video_id=video_id)
     _seed_transcript_without_segments(mysql_sessions, video_id=transcript_only_id)
+    _seed_transcript_only(mysql_sessions, video_id=no_summary_id)
 
     statements, stop = _record(mysql_sessions.kw["bind"])
     try:
@@ -69,13 +78,14 @@ def test_availability_uses_one_tool_probe_per_video(stored_video, mysql_sessions
 
     selects = _selects(statements)
     # get_series 1 条 + 每个视频 1 条工具探针 + 1 条转写存在性；有转写头的视频再读 1 条分片。
-    assert len(selects) == 9
+    assert len(selects) == 12
     by_kind = {item.kind: item for item in availability}
-    assert all(item.total == 3 for item in by_kind.values())
-    assert {item.id for item in by_kind["mixed"].missing} == {bare_video_id}
-    assert {item.id for item in by_kind["srt"].missing} == {transcript_only_id, bare_video_id}
-    assert {item.id for item in by_kind["knowledge-cards"].missing} == {transcript_only_id, bare_video_id}
-    assert {item.id for item in by_kind["mindmaps"].missing} == {transcript_only_id, bare_video_id}
+    assert all(item.total == 4 for item in by_kind.values())
+    # 有转写但没总结的视频：mixed 依据 overview.generated（而非 available）判为缺失。
+    assert {item.id for item in by_kind["mixed"].missing} == {bare_video_id, no_summary_id}
+    assert {item.id for item in by_kind["srt"].missing} == {transcript_only_id, bare_video_id, no_summary_id}
+    assert {item.id for item in by_kind["knowledge-cards"].missing} == {transcript_only_id, bare_video_id, no_summary_id}
+    assert {item.id for item in by_kind["mindmaps"].missing} == {transcript_only_id, bare_video_id, no_summary_id}
     assert [item.available for item in availability] == [2, 1, 1, 1]
 
 

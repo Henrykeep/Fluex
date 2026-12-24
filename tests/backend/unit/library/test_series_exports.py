@@ -203,6 +203,7 @@ class FakeWorkspace:
     def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:
         if video_id not in {card.id for card in self.series.videos}:
             return None
+        cards = self.knowledge_cards.get(video_id)
         tool = lambda name, generated: WorkspaceToolDTO(
             id=name, title=name, available=True, generated=generated,
             status="ready" if generated else "pending")
@@ -210,7 +211,7 @@ class FakeWorkspace:
             series_id=series_id,
             video_id=video_id,
             overview=tool("overview", video_id in self.summaries),
-            knowledge_cards=tool("knowledge-cards", video_id in self.knowledge_cards),
+            knowledge_cards=tool("knowledge-cards", bool(cards and cards.cards)),
             mindmap=tool("mindmap", video_id in self.mindmaps),
             notes=tool("notes", False),
             preview=tool("preview", False),
