@@ -34,7 +34,7 @@ from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlR
 from backend.video_summary.generation.renderers import parse_markdown
 from backend.video_summary.library.markdown_exports import parse_transcript_markdown
 from backend.video_summary.library.models import (
-    AiSummaryVisualEvidenceDTO, ChapterCardDTO, KnowledgeCardDTO, LibrarySeriesDTO, LibraryVideoCardDTO, TranscriptSegmentDTO,
+    AgentVideoContextDTO, AiSummaryVisualEvidenceDTO, ChapterCardDTO, KnowledgeCardDTO, LibrarySeriesDTO, LibraryVideoCardDTO, TranscriptSegmentDTO,
     VideoChapterCardsDTO, VideoKnowledgeCardsDTO, VideoMindmapDTO, VideoNoteDTO,
     VideoAiSummaryDTO, VideoAiSummaryVisualEvidenceDTO, VideoNotesDTO, VideoSourceDTO, VideoSummaryDTO, VideoTranscriptDTO, VideoWorkspaceToolsDTO, WorkspaceDTO, WorkspaceToolDTO,
 )
@@ -582,11 +582,7 @@ class SqlVideoWorkspace:
         if row is None:
             return []
         observe_video_version(video_id, row["content_version"])
-        chapters = _json_object(row["payload"]).get("chapters", [])
-        if not isinstance(chapters, list):
-            return []
-        return [str(chapter.get("title", "")).strip() for chapter in chapters
-            if isinstance(chapter, dict) and str(chapter.get("title", "")).strip()]
+        return _chapter_titles_from_payload(row["payload"])
 
     def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
         """Read the transcript header and its segments with the ownership check folded into one SELECT."""
@@ -1167,34 +1163,45 @@ class SqlVideoWorkspace:
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
             if video is None:
                 return None
-        has_summary, has_transcript = bool(video["has_summary"]), bool(video["has_transcript"])
-        has_ai_summary = bool(video["has_ai_summary"])
-        has_cards, has_mindmap = bool(video["has_cards"]), bool(video["has_mindmap"])
-        has_study_plan, has_courseware = bool(video["has_study_plan"]), bool(video["has_courseware"])
-        if has_summary or has_transcript:
-            observe_video_version(video_id, video["content_version"])
-        has_source = bool(video["has_media_object"] or video["has_external"])
-        is_audio_only = video["source_kind"] == "audio" or str(video["media_type"] or "").lower().startswith("audio/") or any(
-            candidate and Path(str(candidate)).suffix.lower() in AUDIO_SUFFIXES
-            for candidate in (video["blob_key"], video["external_path"]))
-        has_media = self._media_preview_enabled and has_source
-        if has_courseware:
-            courseware_available = True
-            courseware_status = "ready"
-        elif is_audio_only:
-            courseware_available = False
-            courseware_status = "audio_only"
-        elif has_source:
-            courseware_available = True
-            courseware_status = "available"
-        elif has_summary or has_transcript:
-            courseware_available = False
-            courseware_status = "source_released"
-        else:
-            courseware_available = False
-            courseware_status = "blocked"
-        ready = lambda value: "ready" if value else "pending"
-        return VideoWorkspaceToolsDTO(series_id=series_id, video_id=video_id, overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=has_summary, status=ready(has_summary)), ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=True, generated=has_ai_summary, status=ready(has_ai_summary)), knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=has_summary, generated=has_cards, status="ready" if has_cards else ("available" if has_summary else "blocked")), mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")), notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=bool(video["has_notes"]), status="ready"), preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if has_transcript else None), ai_todo="继续生成可用内容。", study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=has_summary, generated=has_study_plan, status="ready" if has_study_plan else ("available" if has_summary else "blocked")), courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status))
+        return _tools_from_video_row(video, series_id=series_id, video_id=video_id,
+            media_preview_enabled=self._media_preview_enabled)
+
+    def get_agent_video_context(self, series_id: str, video_id: str) -> AgentVideoContextDTO | None:
+        """Read the Agent 视频会话所需的元数据与工具状态 in one SELECT.
+
+        与逐一调用 `get_workspace` / `get_series_title` / `get_video_title` /
+        `get_video_workspace_tools` / `get_video_chapter_titles` 的语义一致：
+        工作区缺失抛 `LookupError`，系列缺失或未发布返回 `None`，视频不可见时
+        `video_title` 与 `tools` 为 `None`、`chapter_titles` 为空列表。
+        """
+        with self._sessions() as session:
+            row = session.execute(text("""SELECT w.title AS workspace_title,s.title AS series_title,v.title,v.content_version,v.source_kind,m.blob_key,m.media_type,e.source_path AS external_path,su.payload AS summary_payload,
+                EXISTS(SELECT 1 FROM media_objects sm WHERE sm.video_id=v.id AND sm.state='ready') AS has_media_object,
+                EXISTS(SELECT 1 FROM external_media_references se WHERE se.video_id=v.id) AS has_external,
+                EXISTS(SELECT 1 FROM summaries sx WHERE sx.video_id=v.id) AS has_summary,
+                EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
+                EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
+                EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap,
+                EXISTS(SELECT 1 FROM ai_summaries a WHERE a.video_id=v.id AND a.status='ready') AS has_ai_summary,
+                EXISTS(SELECT 1 FROM study_plans sp WHERE sp.video_id=v.id) AS has_study_plan,
+                EXISTS(SELECT 1 FROM courseware_decks cd WHERE cd.video_id=v.id) AS has_courseware,
+                EXISTS(SELECT 1 FROM notes n WHERE n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual') AS has_notes
+                FROM workspaces w
+                LEFT JOIN series s ON s.id=:series AND s.workspace_id=w.id AND s.deleted_at IS NULL AND s.import_published=1
+                LEFT JOIN videos v ON v.id=:video AND v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
+                LEFT JOIN external_media_references e ON e.video_id=v.id
+                LEFT JOIN summaries su ON su.video_id=v.id
+                WHERE w.id=:workspace AND w.deleted_at IS NULL LIMIT 1"""),
+                {"series": series_id, "video": video_id, "workspace": self._workspace_id}).mappings().first()
+        if row is None:
+            raise LookupError(f"workspace not found '{self._workspace_id}'")
+        if row["series_title"] is None:
+            return None
+        tools = _tools_from_video_row(row, series_id=series_id, video_id=video_id,
+            media_preview_enabled=self._media_preview_enabled) if row["title"] is not None else None
+        return AgentVideoContextDTO(workspace_title=row["workspace_title"], series_title=row["series_title"],
+            video_title=row["title"], chapter_titles=_chapter_titles_from_payload(row["summary_payload"]), tools=tools)
 
     def import_local_series_from_paths(self, *, title: str, source_paths: list[Path], storage_mode: str = "copy") -> LibrarySeriesDTO:
         workspace_id = self._workspace_id
@@ -1916,6 +1923,47 @@ def _chapters_from_summary(summary: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return result
+
+
+def _chapter_titles_from_payload(payload: object) -> list[str]:
+    """Read chapter titles from a summary payload with the blank-title filtering of the dedicated reader."""
+    chapters = _json_object(payload).get("chapters", []) if payload is not None else []
+    if not isinstance(chapters, list):
+        return []
+    return [str(chapter.get("title", "")).strip() for chapter in chapters
+        if isinstance(chapter, dict) and str(chapter.get("title", "")).strip()]
+
+
+def _tools_from_video_row(video: Any, *, series_id: str, video_id: str, media_preview_enabled: bool) -> VideoWorkspaceToolsDTO:
+    """Build the workspace tool states from the shared presence-probe row projection."""
+    has_summary, has_transcript = bool(video["has_summary"]), bool(video["has_transcript"])
+    has_ai_summary = bool(video["has_ai_summary"])
+    has_cards, has_mindmap = bool(video["has_cards"]), bool(video["has_mindmap"])
+    has_study_plan, has_courseware = bool(video["has_study_plan"]), bool(video["has_courseware"])
+    if has_summary or has_transcript:
+        observe_video_version(video_id, video["content_version"])
+    has_source = bool(video["has_media_object"] or video["has_external"])
+    is_audio_only = video["source_kind"] == "audio" or str(video["media_type"] or "").lower().startswith("audio/") or any(
+        candidate and Path(str(candidate)).suffix.lower() in AUDIO_SUFFIXES
+        for candidate in (video["blob_key"], video["external_path"]))
+    has_media = media_preview_enabled and has_source
+    if has_courseware:
+        courseware_available = True
+        courseware_status = "ready"
+    elif is_audio_only:
+        courseware_available = False
+        courseware_status = "audio_only"
+    elif has_source:
+        courseware_available = True
+        courseware_status = "available"
+    elif has_summary or has_transcript:
+        courseware_available = False
+        courseware_status = "source_released"
+    else:
+        courseware_available = False
+        courseware_status = "blocked"
+    ready = lambda value: "ready" if value else "pending"
+    return VideoWorkspaceToolsDTO(series_id=series_id, video_id=video_id, overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=has_summary, status=ready(has_summary)), ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=True, generated=has_ai_summary, status=ready(has_ai_summary)), knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=has_summary, generated=has_cards, status="ready" if has_cards else ("available" if has_summary else "blocked")), mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")), notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=bool(video["has_notes"]), status="ready"), preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if has_transcript else None), ai_todo="继续生成可用内容。", study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=has_summary, generated=has_study_plan, status="ready" if has_study_plan else ("available" if has_summary else "blocked")), courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status))
 
 
 class StudyPlanChangedError(RuntimeError):

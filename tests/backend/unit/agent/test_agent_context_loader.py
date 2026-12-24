@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from backend.video_summary.agent_adapter import WorkspaceAgentContextLoader
-from backend.video_summary.library.models import WorkspaceDTO
+from backend.video_summary.library.models import AgentVideoContextDTO, WorkspaceDTO
 
 
 class _SingleSeriesWorkspace:
@@ -67,3 +69,53 @@ def test_video_context_keeps_an_empty_title_instead_of_the_id():
 
     assert context.video_id == "empty-title-video"
     assert context.video_title == ""
+
+
+def _combined_context(video_title):
+    tool = SimpleNamespace(available=True, generated=True, status="ready")
+    return AgentVideoContextDTO(
+        workspace_title="Workspace",
+        series_title="Series 1",
+        video_title=video_title,
+        chapter_titles=["Combined"],
+        tools=SimpleNamespace(
+            overview=tool, mindmap=tool, knowledge_cards=tool, notes=tool, preview=tool,
+        ),
+    )
+
+
+class _CombinedWorkspace(_VideoScopeWorkspace):
+    def get_agent_video_context(self, series_id, video_id):
+        return _combined_context("Video 1")
+
+    def get_workspace(self):
+        raise AssertionError("the combined reader already returns the workspace title")
+
+    def get_video_workspace_tools(self, series_id, video_id):
+        raise AssertionError("the combined reader already returns the tool states")
+
+    def get_video_chapter_titles(self, series_id, video_id):
+        raise AssertionError("the combined reader already returns the chapter titles")
+
+    def get_video_title(self, series_id, video_id):
+        raise AssertionError("the combined reader already returns the video title")
+
+
+def test_video_context_prefers_the_combined_reader():
+    context = WorkspaceAgentContextLoader(_CombinedWorkspace()).load("video|series-1|video-1::conversation")
+
+    assert context.workspace_title == "Workspace"
+    assert context.series_title == "Series 1"
+    assert context.video_title == "Video 1"
+    assert context.chapter_titles == ["Combined"]
+    assert context.overview.available and context.overview.generated
+
+
+class _MissingSeriesCombinedWorkspace(_CombinedWorkspace):
+    def get_agent_video_context(self, series_id, video_id):
+        return None
+
+
+def test_video_context_combined_reader_missing_series_raises():
+    with pytest.raises(RuntimeError):
+        WorkspaceAgentContextLoader(_MissingSeriesCombinedWorkspace()).load("video|series-1|video-1::conversation")

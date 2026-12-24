@@ -11,13 +11,12 @@ class WorkspaceAgentContextLoader:
 
     def load(self, session_id: str) -> AgentContext:
         scope_type, series_id, video_id = _parse_session_id(session_id)
-        workspace_view = self._workspace.get_workspace()
-
-        series_title = self._workspace.get_series_title(series_id)
-        if series_title is None:
-            raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
 
         if scope_type == "series" or not video_id:
+            workspace_view = self._workspace.get_workspace()
+            series_title = self._workspace.get_series_title(series_id)
+            if series_title is None:
+                raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
             return AgentContext(
                 session_id=session_id,
                 workspace_title=workspace_view.title,
@@ -26,6 +25,34 @@ class WorkspaceAgentContextLoader:
                 series_title=series_title,
             )
 
+        # SQL 实现把工作区/系列/视频标题、章节标题与工具探针合并为一条查询；
+        # 测试替身没有该能力时退回逐项读取。
+        combined_reader = getattr(self._workspace, "get_agent_video_context", None)
+        if combined_reader is not None:
+            combined = combined_reader(series_id, video_id)
+            if combined is None:
+                raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
+            tools = combined.tools
+            return AgentContext(
+                session_id=session_id,
+                workspace_title=combined.workspace_title,
+                scope_type="video",
+                series_id=series_id,
+                series_title=combined.series_title,
+                video_id=video_id,
+                video_title=video_id if combined.video_title is None else combined.video_title,
+                overview=_map_tool_availability(None if tools is None else tools.overview),
+                mindmap=_map_tool_availability(None if tools is None else tools.mindmap),
+                knowledge_cards=_map_tool_availability(None if tools is None else tools.knowledge_cards),
+                notes=_map_tool_availability(None if tools is None else tools.notes),
+                preview=_map_tool_availability(None if tools is None else tools.preview),
+                chapter_titles=combined.chapter_titles,
+            )
+
+        workspace_view = self._workspace.get_workspace()
+        series_title = self._workspace.get_series_title(series_id)
+        if series_title is None:
+            raise RuntimeError("当前缺少有效的 series 上下文，无法建立 Agent 会话。")
         # Context inspection needs metadata, not a materialized playback file.
         tools = self._workspace.get_video_workspace_tools(series_id, video_id)
         chapter_titles = self._workspace.get_video_chapter_titles(series_id, video_id)
