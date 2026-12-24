@@ -144,6 +144,7 @@ class SeriesRetrievalService:
         self._reranker = reranker
         self._rerank_enabled_override = rerank_enabled
         self._index: VectorStoreIndex | None = None
+        self._loaded_index_location: str | None = None
         self._series_signatures: SeriesSignatureMap | None = None
         self._index_lock = RLock()
 
@@ -151,6 +152,7 @@ class SeriesRetrievalService:
         """丢弃内存中的索引与 signature 缓存，迫使下一次访问重新构建/加载。"""
         with self._index_lock:
             self._index = None
+            self._loaded_index_location = None
             self._series_signatures = None
 
     def refresh(self) -> None:
@@ -161,6 +163,7 @@ class SeriesRetrievalService:
         """全量重建工作区级 RAG 索引（清空 LanceDB 表并按当前工作区内容重新写入）。"""
         with self._index_lock:
             self._index = None
+            self._loaded_index_location = None
             self._series_signatures = None
             self._rebuild_index()
 
@@ -469,7 +472,12 @@ class SeriesRetrievalService:
             if location is None:
                 self._schedule_refresh()
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
-            self._db_uri = str(location)
+            location = str(location)
+            # 已发布的 generation 目录是不可变快照：同一 generation 内直接复用内存中
+            # 的索引包装，避免每次检索都重新打开 LanceDB 表并重读 profile/签名文件。
+            if self._index is not None and self._loaded_index_location == location:
+                return self._index
+            self._db_uri = location
             profile_path = Path(self._db_uri) / "embedding-profile.json"
             if not profile_path.exists() or json.loads(profile_path.read_text(encoding="utf-8")) != self._embedding_profile:
                 self._schedule_refresh()
@@ -479,6 +487,7 @@ class SeriesRetrievalService:
                 self._schedule_refresh()
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
             self._index = loaded
+            self._loaded_index_location = location
             self._series_signatures = _read_signature_file(self._db_uri, INDEX_TABLE_NAME) or {}
             return loaded
         """保证检索时可拿到一个已加载索引；若 signature 过陈旧则异步刷新该系列。
