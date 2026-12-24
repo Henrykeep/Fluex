@@ -94,19 +94,24 @@ class SqlBackedVideoSummaryGenerator:
                     lease_token=lease_token,
                     payload=payload,
                 )
-            for image in (output_dir / "screenshots").glob("*.jpg") if (output_dir / "screenshots").is_dir() else []:
-                self._workspace.save_binary_artifact(video_id=video_id, kind="screenshot", source_path=image)
-            for image in (output_dir / "frames").glob("*.jpg") if (output_dir / "frames").is_dir() else []:
-                self._workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=image)
+            screenshots = list((output_dir / "screenshots").glob("*.jpg")) if (output_dir / "screenshots").is_dir() else []
+            if screenshots:
+                self._workspace.save_binary_artifacts(video_id=video_id, kind="screenshot", source_paths=screenshots)
+            frames = list((output_dir / "frames").glob("*.jpg")) if (output_dir / "frames").is_dir() else []
+            if frames:
+                self._workspace.save_binary_artifacts(video_id=video_id, kind="note_frame", source_paths=frames)
             for manifest in (output_dir / 'visual_frame_pool').glob('*/manifest.json'):
                 pool = json.loads(manifest.read_text(encoding='utf-8'))
+                pool_frames = []
                 for filename in pool['images']:
                     if Path(filename).name != filename:
                         raise ValueError('Invalid visual frame-pool filename.')
-                    self._workspace.save_generated_artifact(video_id=video_id, kind='visual_frame',
-                        source_path=manifest.parent/filename, media_type='image/jpeg')
-                self._workspace.save_generated_artifact(video_id=video_id, kind='visual_frame_manifest',
-                    source_path=manifest, media_type='application/json')
+                    pool_frames.append(manifest.parent/filename)
+                if pool_frames:
+                    self._workspace.save_generated_artifacts(video_id=video_id, kind='visual_frame',
+                        source_paths=pool_frames, media_type='image/jpeg')
+                self._workspace.save_generated_artifacts(video_id=video_id, kind='visual_frame_manifest',
+                    source_paths=[manifest], media_type='application/json')
             ai_summary_path = output_dir / "ai_summary.json"
             if ai_summary_path.is_file():
                 ai_summary = json.loads(ai_summary_path.read_text(encoding="utf-8"))

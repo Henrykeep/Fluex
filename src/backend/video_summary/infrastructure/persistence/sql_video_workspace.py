@@ -518,6 +518,65 @@ class SqlVideoWorkspace:
             if existing is None:
                 session.execute(text("INSERT INTO artifacts (id,workspace_id,video_id,content_version,kind,blob_key,sha256,byte_size,media_type,created_at,updated_at) VALUES (:id,:workspace,:video,:version,:kind,:key,:sha,:size,:type,NOW(),NOW())"), {"id": new_ulid(), "workspace": self._workspace_id, "video": video_id, "version": version, "kind": kind, "key": reference.key, "sha": reference.sha256, "size": reference.byte_size, "type": reference.content_type})
 
+    def save_binary_artifacts(self, *, video_id: str, kind: str, source_paths: list[Path], content_version: int | None = None) -> None:
+        """批量提交同类 JPEG 产物：一次内容版本读取、一次插入事务。
+
+        对象键包含新 ULID，键不可能重复，逐文件的存在性 SELECT 一并省去。
+        """
+        for source_path in source_paths:
+            if not source_path.is_file() or source_path.suffix.lower() != ".jpg":
+                raise ValueError("Only existing JPEG artifact files can be committed.")
+        if not source_paths:
+            return
+        with self._sessions() as session:
+            row = session.execute(text("""SELECT v.content_version FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "workspace": self._workspace_id}).mappings().first()
+        if row is None:
+            raise LookupError("Video does not exist.")
+        version = row["content_version"] if content_version is None else content_version
+        references = []
+        for source_path in source_paths:
+            with source_path.open("rb") as stream:
+                staged = self._blobs.put_staging(job_id=f"artifact{video_id}", source=stream, content_type="image/jpeg")
+            references.append(self._blobs.commit(staged, object_key=f"artifacts/{video_id}/{kind}/{new_ulid()}/{source_path.name}"))
+        with self._sessions.begin() as session:
+            require_execution_lease(session, self._workspace_id)
+            session.execute(text("INSERT INTO artifacts (id,workspace_id,video_id,content_version,kind,blob_key,sha256,byte_size,media_type,created_at,updated_at) VALUES (:id,:workspace,:video,:version,:kind,:key,:sha,:size,:type,NOW(),NOW())"), [
+                {"id": new_ulid(), "workspace": self._workspace_id, "video": video_id, "version": version, "kind": kind, "key": reference.key, "sha": reference.sha256, "size": reference.byte_size, "type": reference.content_type}
+                for reference in references
+            ])
+
+    def save_generated_artifacts(self, *, video_id: str, kind: str, source_paths: list[Path], media_type: str, content_version: int | None = None) -> list[str]:
+        """批量提交内容寻址的生成产物：同键仅保留一行，插入合并为一次事务。"""
+        for source_path in source_paths:
+            if not source_path.is_file():
+                raise ValueError('Generated asset file does not exist.')
+        if not source_paths:
+            return []
+        with self._sessions() as session:
+            row = session.execute(text("""SELECT v.content_version FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {'video': video_id, 'workspace': self._workspace_id}).first()
+        if row is None:
+            raise LookupError('Video does not exist.')
+        version = row[0] if content_version is None else content_version
+        references: dict[str, Any] = {}
+        for source_path in source_paths:
+            digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            with source_path.open('rb') as stream:
+                staged = self._blobs.put_staging(job_id=f'artifact{video_id}', source=stream, content_type=media_type)
+            reference = self._blobs.commit(staged, object_key=f'artifacts/{video_id}/{kind}/{digest}/{source_path.name}')
+            references.setdefault(reference.key, reference)
+        with self._sessions.begin() as session:
+            require_execution_lease(session, self._workspace_id)
+            existing = set(session.execute(text('SELECT blob_key FROM artifacts WHERE blob_key IN :keys').bindparams(bindparam('keys', expanding=True)), {'keys': tuple(references)}).scalars())
+            rows = [
+                {"id": new_ulid(), "workspace": self._workspace_id, "video": video_id, "version": version, "kind": kind, "key": key, "sha": reference.sha256, "size": reference.byte_size, "type": reference.content_type}
+                for key, reference in references.items() if key not in existing
+            ]
+            if rows:
+                session.execute(text("INSERT INTO artifacts (id,workspace_id,video_id,content_version,kind,blob_key,sha256,byte_size,media_type,created_at,updated_at) VALUES (:id,:workspace,:video,:version,:kind,:key,:sha,:size,:type,NOW(),NOW())"), rows)
+        return list(references)
+
     def clear_generated_artifacts(self, video_id: str) -> None:
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
