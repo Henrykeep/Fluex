@@ -72,7 +72,7 @@ def test_video_study_plan_reads_the_light_summary(stored_video, mysql_sessions):
     assert generator.prompt_videos[0]["chapters"][0]["key_points"] == ["a"]
 
 
-def test_series_study_plan_reads_light_summaries_for_each_video(stored_video, mysql_sessions):
+def test_series_study_plan_reads_light_summaries_in_one_batch(stored_video, mysql_sessions):
     workspace, series_id, video_id = stored_video
     _seed_summary(mysql_sessions, video_id=video_id)
     generator = _RecordingStudyPlanGenerator()
@@ -85,6 +85,7 @@ def test_series_study_plan_reads_light_summaries_for_each_video(stored_video, my
 
     selects = _selects(statements)
     assert not any("transcript_segments" in item for item in selects)
-    assert sum("FROM summaries" in item for item in selects) == 1
+    assert sum("summary_payload" in item for item in selects) == 1
+    assert not any("FROM summaries su JOIN videos v" in item for item in selects)
     assert plan["sessions"][0]["segments"][0]["chapter_title"] == "Alpha"
     assert generator.prompt_videos[0]["chapters"][0]["chapter"] == "Alpha"

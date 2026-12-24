@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from uuid import uuid4
 from typing import Any, Protocol
@@ -289,9 +290,16 @@ class GenerateStudyPlan:
         series = self._workspace.get_series(series_id)
         if series is None:
             return None
+        # SQL 工作区按系列一次批量取回 payload-only 总结；其余实现逐视频读取。
+        reader = getattr(self._workspace, "get_series_summary_contexts", None)
+        summaries = reader(series_id) if callable(reader) else None
+        use_batch = isinstance(summaries, Mapping)
         videos: list[_Video] = []
         for video in series.videos:
-            summary = self._workspace.get_video_summary_context(series_id, video.id)
+            if use_batch and video.id in summaries:
+                summary = summaries[video.id]
+            else:
+                summary = self._workspace.get_video_summary_context(series_id, video.id)
             if summary is not None:
                 videos.append(_build_video(len(videos) + 1, video.id, summary.title, summary.summary, daily_minutes))
         if not any(video.pieces for video in videos):

@@ -365,6 +365,80 @@ def test_series_study_plan_uses_the_light_summary_read():
     assert plan["sessions"][0]["segments"][0]["chapter_title"] == "Alpha"
 
 
+class _BatchStudyPlanWorkspace(_ContextOnlyStudyPlanWorkspace):
+    """系列学习计划必须走批量轻量总结读取。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.batch_calls: list[str] = []
+
+    def get_series_summary_contexts(self, series_id):
+        self.batch_calls.append(series_id)
+        return {
+            video.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=video.id,
+                title="Summary Title",
+                summary={
+                    "one_sentence_summary": "One line.",
+                    "chapters": [{"title": "Alpha", "summary": "First chapter.", "key_points": ["a"],
+                                  "start_seconds": 0, "end_seconds": 120}],
+                },
+            )
+            for video in self._series.videos
+        }
+
+    def get_video_summary_context(self, series_id, video_id):
+        raise AssertionError("series study plan must use the series batch reader")
+
+
+def test_series_study_plan_prefers_the_series_summary_batch_reader():
+    workspace = _BatchStudyPlanWorkspace(_series())
+    generator = _RecordingStudyPlanGenerator()
+
+    plan = asyncio.run(GenerateStudyPlan(workspace, generator).for_series("series-1", daily_minutes=30))
+
+    assert workspace.batch_calls == ["series-1"]
+    assert plan["sessions"][0]["segments"][0]["chapter_title"] == "Alpha"
+
+
+class _PartialBatchStudyPlanWorkspace(_BatchStudyPlanWorkspace):
+    """批量缺 key 的视频退回逐视频轻量读取。"""
+
+    def get_series_summary_contexts(self, series_id):
+        self.batch_calls.append(series_id)
+        first = self._series.videos[0]
+        return {
+            first.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=first.id,
+                title="Batch Title",
+                summary={"chapters": [{"title": "Alpha", "start_seconds": 0, "end_seconds": 120}]},
+            )
+        }
+
+    def get_video_summary_context(self, series_id, video_id):
+        return VideoSummaryDTO(
+            series_id=series_id,
+            video_id=video_id,
+            title="Fallback Title",
+            summary={"chapters": [{"title": "Beta", "start_seconds": 0, "end_seconds": 120}]},
+        )
+
+
+def test_series_study_plan_falls_back_for_videos_missing_from_the_batch():
+    videos = [
+        LibraryVideoCardDTO(id="video-1", title="Video 1", source_name="video-1.mp4", processed=True, status="ready"),
+        LibraryVideoCardDTO(id="video-2", title="Video 2", source_name="video-2.mp4", processed=True, status="ready"),
+    ]
+    workspace = _PartialBatchStudyPlanWorkspace(_series(videos))
+    generator = _RecordingStudyPlanGenerator()
+
+    asyncio.run(GenerateStudyPlan(workspace, generator).for_series("series-1", daily_minutes=30))
+
+    assert [video["video"] for video in generator.prompt_videos] == ["Batch Title", "Fallback Title"]
+
+
 def test_series_summary_generation_reads_the_requested_series_directly():
     workspace = _SingleSeriesWorkspace(_series())
     use_case = GenerateSeriesSummaryFromLibrary(workspace, generator=None, progress_tracker=None)
