@@ -987,10 +987,26 @@ def _prefetch_transcript_hits(workspace: VideoLibraryReader, series_id: str, nod
 
 
 def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMap:
-    """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。"""
+    """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。
+
+    SQL 工作区提供 `get_video_assets_by_series` 时，整个工作区的制品固定
+    6 条 SELECT 取回，不再每个系列各读一遍；缺批量能力时逐系列回退。
+    """
+    series_items = workspace.list_series()
+    reader = getattr(workspace, "get_video_assets_by_series", None)
+    batch = reader([series.id for series in series_items]) if callable(reader) else None
+    if not isinstance(batch, Mapping):
+        return {series.id: _series_signature(workspace, series) for series in series_items}
     signatures: SeriesSignatureMap = {}
-    for series in workspace.list_series():
-        signatures[series.id] = _series_signature(workspace, series)
+    for series in series_items:
+        series_assets = batch.get(series.id)
+        if not isinstance(series_assets, Mapping):
+            signatures[series.id] = _series_signature(workspace, series)
+            continue
+        signatures[series.id] = _series_signature(workspace, series, assets_by_video={
+            video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video.id) or {})})
+            for video in series.videos
+        })
     return signatures
 
 
@@ -1005,9 +1021,10 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
     return _series_signature(workspace, series)
 
 
-def _series_signature(workspace: VideoLibraryReader, series) -> SeriesSignature:
+def _series_signature(workspace: VideoLibraryReader, series, *, assets_by_video=None) -> SeriesSignature:
     """用已加载的 series 生成签名，供全量与单系列路径复用。"""
-    assets_by_video = _load_series_video_assets(workspace, series)
+    if assets_by_video is None:
+        assets_by_video = _load_series_video_assets(workspace, series)
     return tuple(sorted(
         _build_video_signature(workspace, series, video, assets=assets_by_video[video.id])
         for video in series.videos
