@@ -84,7 +84,9 @@ class ExportSeriesArchive:
             raise ValueError(f"unsupported series export kind '{export_kind}'")
 
         series = self._find_series(series_id)
-        entries = self._build_entries(series, export_kind, set(video_ids or []))
+        selected_ids = set(video_ids or [])
+        assets = self._load_export_assets(series, export_kind, selected_ids)
+        entries = self._build_entries(series, export_kind, selected_ids, assets)
         if not entries:
             raise LookupError(f"no exportable {export_kind} artifacts found for series '{series_id}'")
 
@@ -140,17 +142,40 @@ class ExportSeriesArchive:
         series: LibrarySeriesDTO,
         export_kind: str,
         selected_ids: set[str],
+        assets: Mapping[str, dict[str, object]] | None = None,
     ) -> list[tuple[str, str]]:
         entries: list[tuple[str, str]] = []
         used: set[str] = set()
         for index, video in enumerate(series.videos, start=1):
             if selected_ids and video.id not in selected_ids:
                 continue
-            rendered = self._render_video_export(series.id, video.id, export_kind)
+            rendered = self._render_video_export(series.id, video.id, export_kind, assets)
             if rendered is None:
                 continue
             entries.append((unique_filename(_entry_filename(index, video, export_kind), used), rendered))
         return entries
+
+    def _load_export_assets(
+        self,
+        series: LibrarySeriesDTO,
+        export_kind: str,
+        selected_ids: set[str],
+    ) -> Mapping[str, dict[str, object]] | None:
+        """mixed/srt 按系列批量读取总结与转写，缺批量能力时返回 None 逐视频读取。
+
+        整个导出固定 2 条 SELECT（header + 分片），与待导出视频数量无关；
+        逐视频路径在 mixed 下每视频需要 2 条、srt 下每视频 1 条。
+        """
+        if export_kind not in {"mixed", "srt"}:
+            return None
+        reader = getattr(self._workspace, "get_series_summary_transcript", None)
+        if not callable(reader):
+            return None
+        video_ids = [video.id for video in series.videos if not selected_ids or video.id in selected_ids]
+        if not video_ids:
+            return None
+        batch = reader(series.id, video_ids=video_ids)
+        return batch if isinstance(batch, Mapping) else None
 
     @staticmethod
     def _exportable_kinds_from_presence(presence: dict[str, bool] | None) -> set[str]:
@@ -191,16 +216,26 @@ class ExportSeriesArchive:
                 kinds.add("srt")
         return kinds
 
-    def _render_video_export(self, series_id: str, video_id: str, export_kind: str) -> str | None:
+    def _render_video_export(
+        self,
+        series_id: str,
+        video_id: str,
+        export_kind: str,
+        assets: Mapping[str, dict[str, object]] | None = None,
+    ) -> str | None:
+        pair = assets.get(video_id) if isinstance(assets, Mapping) else None
         if export_kind == "srt":
-            transcript = self._workspace.get_video_transcript(series_id, video_id)
+            transcript = pair.get("transcript") if pair is not None else self._workspace.get_video_transcript(series_id, video_id)
             if transcript is None or not transcript.segments:
                 return None
             return render_srt(transcript.segments)
 
         if export_kind == "mixed":
-            summary = self._workspace.get_video_summary_context(series_id, video_id)
-            transcript = self._workspace.get_video_transcript(series_id, video_id)
+            if pair is not None:
+                summary, transcript = pair.get("summary"), pair.get("transcript")
+            else:
+                summary = self._workspace.get_video_summary_context(series_id, video_id)
+                transcript = self._workspace.get_video_transcript(series_id, video_id)
             if summary is None or transcript is None:
                 return None
             return render_mixed_overview_markdown(summary.summary, _transcript_payload(transcript))

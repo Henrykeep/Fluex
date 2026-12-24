@@ -267,6 +267,55 @@ def test_availability_prefers_the_series_presence_probe() -> None:
     assert [item.available for item in batch] == [1, 1, 1, 1]
 
 
+class _BatchExportWorkspace(FakeWorkspace):
+    """mixed/srt 导出必须走系列批量总结/转写读取。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.batch_calls: list[tuple[str, list[str]]] = []
+
+    def get_series_summary_transcript(self, series_id: str, video_ids=None):
+        self.batch_calls.append((series_id, list(video_ids or [])))
+        return {
+            video_id: {
+                "summary": self.summaries.get(video_id),
+                "transcript": self.transcripts.get(video_id),
+            }
+            for video_id in (video_ids or [video.id for video in self.series.videos])
+        }
+
+    def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        raise AssertionError("mixed export must use the series batch reader")
+
+    def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
+        raise AssertionError("mixed/srt export must use the series batch reader")
+
+
+def test_mixed_and_srt_exports_prefer_the_series_batch_reader() -> None:
+    batch_workspace = _BatchExportWorkspace()
+    use_case = ExportSeriesArchive(batch_workspace)
+
+    mixed = use_case.run("series-1", "mixed")
+    srt = use_case.run("series-1", "srt")
+
+    reference = ExportSeriesArchive(FakeWorkspace())
+    assert _read_zip(mixed.content) == _read_zip(reference.run("series-1", "mixed").content)
+    assert _read_zip(srt.content) == _read_zip(reference.run("series-1", "srt").content)
+    assert batch_workspace.batch_calls == [
+        ("series-1", ["video-1", "video-2"]),
+        ("series-1", ["video-1", "video-2"]),
+    ]
+
+
+def test_export_batch_requests_only_the_selected_videos() -> None:
+    workspace = _BatchExportWorkspace()
+
+    archive = ExportSeriesArchive(workspace).run("series-1", "mixed", video_ids=["video-1"])
+
+    assert workspace.batch_calls == [("series-1", ["video-1"])]
+    assert list(_read_zip(archive.content)) == ["01-第一讲-AI概括混合.md"]
+
+
 def test_mixed_export_uses_existence_checks_and_the_raw_summary_payload() -> None:
     workspace = _LightMixedWorkspace()
     use_case = ExportSeriesArchive(workspace)
