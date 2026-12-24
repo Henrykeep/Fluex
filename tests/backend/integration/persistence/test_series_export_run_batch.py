@@ -117,6 +117,32 @@ def test_srt_export_uses_the_series_batch_and_matches_the_per_video_path(stored_
     assert _entries(archive) == _entries(ExportSeriesArchive(_PerVideoReader(workspace)).run(series_id, "srt"))
 
 
+def test_mixed_export_skips_transcript_only_videos_like_the_per_video_path(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    transcript_only_id = control.create_video(series_id=series_id, title="Transcript Only", source_kind="local")
+    _seed_ready(mysql_sessions, video_id=video_id, sentence="First.")
+    with mysql_sessions.begin() as session:
+        session.execute(text("INSERT INTO transcripts (video_id,content_version,language,source_type) VALUES (:video,1,'zh','asr')"),
+            {"video": transcript_only_id})
+        session.execute(text("""INSERT INTO transcript_segments (id,video_id,content_version,ordinal,start_ms,end_ms,text)
+            VALUES (:id,:video,1,0,0,2000,'pending words')"""),
+            {"id": new_ulid(), "video": transcript_only_id})
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        archive = ExportSeriesArchive(workspace).run(series_id, "mixed")
+    finally:
+        stop()
+
+    # 无总结的视频两边都跳过：批量 pair 存在但 summary 为 None，不误判为可导出。
+    assert len(_selects(statements)) == 3
+    entries = _entries(archive)
+    assert list(entries) == ["01-Video-AI概括混合.md"]
+    reference = ExportSeriesArchive(_PerVideoReader(workspace)).run(series_id, "mixed")
+    assert entries == _entries(reference)
+
+
 def test_export_batch_requests_only_the_selected_videos(stored_video, mysql_sessions):
     workspace, series_id, video_id = stored_video
     control = SqlControlPlaneRepository(mysql_sessions)

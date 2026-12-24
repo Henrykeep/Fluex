@@ -163,8 +163,9 @@ class ExportSeriesArchive:
     ) -> Mapping[str, dict[str, object]] | None:
         """mixed/srt 按系列批量读取总结与转写，缺批量能力时返回 None 逐视频读取。
 
-        整个导出固定 2 条 SELECT（header + 分片），与待导出视频数量无关；
-        逐视频路径在 mixed 下每视频需要 2 条、srt 下每视频 1 条。
+        打包全程固定 3 条 SELECT（get_series + header + 分片），与待导出
+        视频数量无关；逐视频路径在 mixed 下每视频需要 2 条、srt 下每视频
+        1 条。
         """
         if export_kind not in {"mixed", "srt"}:
             return None
