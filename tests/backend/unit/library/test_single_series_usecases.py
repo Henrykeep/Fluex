@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.video_summary.library.models import LibrarySeriesDTO, LibraryVideoCardDTO, VideoSummaryDTO
+from backend.video_summary.library.models import LibrarySeriesDTO, LibraryVideoCardDTO, VideoMindmapDTO, VideoSummaryDTO
 from backend.video_summary.library.usecases.series_mindmap_generation import GenerateSeriesMindmapFromLibrary
 from backend.video_summary.library.usecases.series_synopsis_generation import build_series_catalog_payload
 from backend.video_summary.library.usecases.study_plan import GenerateStudyPlan
@@ -183,6 +183,104 @@ def test_series_mindmap_reports_a_missing_series_without_a_scan():
     workspace = _SingleSeriesWorkspace(None)
 
     assert asyncio.run(GenerateSeriesMindmapFromLibrary(workspace, generator=None).run("missing")) is None
+
+
+class _BatchMindmapSummaryWorkspace(_SingleSeriesWorkspace):
+    """系列导图只消费 payload；批量总结必须优先，完整总结读取禁止。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.batch_calls: list[str] = []
+
+    def get_series_summary_contexts(self, series_id):
+        self.batch_calls.append(series_id)
+        return {
+            video.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=video.id,
+                title="Summary Title",
+                summary={"one_sentence_summary": "One line.", "chapters": [{"title": "Alpha"}]},
+            )
+            for video in self._series.videos
+        }
+
+    def get_video_summary(self, series_id, video_id):
+        raise AssertionError("series mindmap must not load chapter transcripts")
+
+    def get_video_summary_context(self, series_id, video_id):
+        raise AssertionError("series summary batch reader must be preferred")
+
+    def get_series_catalog(self, series_id):
+        return {"series_id": series_id, "videos": []}
+
+    def get_series_mindmap(self, series_id):
+        return VideoMindmapDTO(
+            series_id=series_id,
+            video_id="",
+            title="Root",
+            mindmap={"title": "Root", "children": []},
+        )
+
+
+class _RecordingSeriesMindmapGenerator:
+    def __init__(self):
+        self.video_summaries = None
+
+    async def run(self, *, series_id, series_title, catalog, video_summaries, progress_reporter=None, max_depth=None):
+        self.video_summaries = video_summaries
+
+
+def test_series_mindmap_prefers_the_series_summary_batch_reader():
+    workspace = _BatchMindmapSummaryWorkspace(_series())
+    generator = _RecordingSeriesMindmapGenerator()
+
+    mindmap = asyncio.run(GenerateSeriesMindmapFromLibrary(workspace, generator).run("series-1"))
+
+    assert workspace.batch_calls == ["series-1"]
+    assert generator.video_summaries == [
+        {"title": "Summary Title", "one_sentence_summary": "One line.", "chapters": [{"title": "Alpha"}]},
+    ]
+    assert mindmap is not None
+
+
+class _PartialBatchMindmapWorkspace(_BatchMindmapSummaryWorkspace):
+    """批量缺 key 的视频退回逐视频轻量读取。"""
+
+    def get_series_summary_contexts(self, series_id):
+        self.batch_calls.append(series_id)
+        first = self._series.videos[0]
+        return {
+            first.id: VideoSummaryDTO(
+                series_id=series_id,
+                video_id=first.id,
+                title="Batch Title",
+                summary={"one_sentence_summary": "Batch line."},
+            )
+        }
+
+    def get_video_summary_context(self, series_id, video_id):
+        return VideoSummaryDTO(
+            series_id=series_id,
+            video_id=video_id,
+            title="Fallback Title",
+            summary={"one_sentence_summary": "Fallback line."},
+        )
+
+
+def test_series_mindmap_falls_back_for_videos_missing_from_the_batch():
+    videos = [
+        LibraryVideoCardDTO(id="video-1", title="Video 1", source_name="video-1.mp4", processed=True, status="ready"),
+        LibraryVideoCardDTO(id="video-2", title="Video 2", source_name="video-2.mp4", processed=True, status="ready"),
+    ]
+    workspace = _PartialBatchMindmapWorkspace(_series(videos))
+    generator = _RecordingSeriesMindmapGenerator()
+
+    asyncio.run(GenerateSeriesMindmapFromLibrary(workspace, generator).run("series-1"))
+
+    assert [(item["title"], item["one_sentence_summary"]) for item in generator.video_summaries] == [
+        ("Batch Title", "Batch line."),
+        ("Fallback Title", "Fallback line."),
+    ]
 
 
 def test_series_study_plan_reads_the_requested_series_directly():
