@@ -546,29 +546,45 @@ class SqlVideoWorkspace:
         )
 
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        """Read the summary payload once plus its ordered segments in one round trip.
+
+        UNION ALL 让总结行只取 payload、分片行只取时间与文本：省一次数据库往返的
+        同时，payload 不会随分片数量逐行重复物化。分片分支同样要求总结存在
+        （`summaries.video_id` 是主键，不会复制分片），总结尚未生成时不会先把
+        分片读出来再返回 None。
+        """
         with self._sessions() as session:
-            row = self._summary_row(session, series_id=series_id, video_id=video_id)
-            segments = session.execute(
-                text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"),
-                {"video": video_id},
-            ).mappings().all() if row is not None else []
-        if row is None:
+            rows = session.execute(text("""SELECT su.video_id AS summary_video_id,su.title AS summary_title,su.payload,v.content_version,
+                CAST(NULL AS SIGNED) AS ordinal,CAST(NULL AS SIGNED) AS start_ms,CAST(NULL AS SIGNED) AS end_ms,CAST(NULL AS CHAR) AS text
+                FROM summaries su JOIN videos v ON v.id=su.video_id
+                JOIN series s ON s.id=v.series_id
+                WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                UNION ALL
+                SELECT NULL,NULL,NULL,v.content_version,g.ordinal,g.start_ms,g.end_ms,g.text
+                FROM transcript_segments g JOIN summaries sx ON sx.video_id=g.video_id
+                JOIN videos v ON v.id=g.video_id
+                JOIN series s ON s.id=v.series_id
+                WHERE g.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                ORDER BY ordinal"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
+        header = next((row for row in rows if row["summary_video_id"] is not None), None)
+        if header is None:
             return None
-        observe_video_version(video_id, row["content_version"])
+        observe_video_version(video_id, header["content_version"])
         transcript_segments = [
             {
-                "start_seconds": segment["start_ms"] / 1000,
-                "end_seconds": segment["end_ms"] / 1000,
-                "text": segment["text"],
+                "start_seconds": row["start_ms"] / 1000,
+                "end_seconds": row["end_ms"] / 1000,
+                "text": row["text"],
             }
-            for segment in segments
+            for row in rows if row["summary_video_id"] is None
         ]
         return VideoSummaryDTO(
             series_id=series_id,
             video_id=video_id,
-            title=row["title"],
+            title=header["summary_title"],
             summary=_attach_chapter_image_urls(
-                _attach_chapter_transcript(_json_object(row["payload"]), transcript_segments),
+                _attach_chapter_transcript(_json_object(header["payload"]), transcript_segments),
                 series_id=series_id,
                 video_id=video_id,
             ),
