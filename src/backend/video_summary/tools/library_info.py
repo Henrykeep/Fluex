@@ -106,7 +106,8 @@ def create_get_video_summary_handler(workspace: VideoLibraryReader):
                 },
             )
         resolved_series_id, resolved_video_id = resolved_target
-        summary = workspace.get_video_summary(resolved_series_id, resolved_video_id)
+        # 工具只回传 payload 的字段（章节转写与截图地址都会被丢弃），无需展开转写。
+        summary = workspace.get_video_summary_context(resolved_series_id, resolved_video_id)
         if summary is None:
             return ToolExecutionResult(
                 tool_name=ToolName.GET_VIDEO_SUMMARY,
