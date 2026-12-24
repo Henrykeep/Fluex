@@ -6,7 +6,10 @@ import lancedb
 import pytest
 
 from backend.video_summary.infrastructure.persistence.job_repository import IndexRefreshPlan
-from backend.video_summary.infrastructure.rag.agent_memory.index_health import inspect_index_health
+from backend.video_summary.infrastructure.rag.agent_memory.index_health import (
+    _indexed_video_ids_for_series,
+    inspect_index_health,
+)
 from backend.video_summary.infrastructure.rag.agent_memory.retrieval import INDEX_TABLE_NAME, _write_signature_file
 
 
@@ -72,3 +75,75 @@ def test_missing_and_corrupted_manifest_are_not_reported_ready(published):
     assert inspect(workspace)["index_state"] == "missing"
     manifest.write_text("{", encoding="utf-8")
     assert inspect(workspace)["index_state"] == "failed"
+
+
+class _NoCountRows:
+    """逐视频 count_rows 已废弃：索引健康检查必须一次扫描取回全部视频 id。"""
+
+    def __init__(self, table):
+        self._table = table
+
+    def count_rows(self, *args, **kwargs):
+        raise AssertionError("index health must not count rows per video")
+
+    def __getattr__(self, name):
+        return getattr(self._table, name)
+
+
+class _NoCountConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def table_names(self):
+        return self._connection.table_names()
+
+    def open_table(self, name):
+        return _NoCountRows(self._connection.open_table(name))
+
+
+def test_index_health_reads_indexed_ids_in_one_series_scan(published):
+    workspace, _, _ = published
+    real_connect = lancedb.connect
+    with patch(
+        "backend.video_summary.infrastructure.rag.agent_memory.index_health.lancedb.connect",
+        side_effect=lambda uri: _NoCountConnection(real_connect(uri)),
+    ):
+        health = inspect(workspace)
+
+    assert health["index_state"] == "ready"
+    assert health["video_states"] == {"a": "ready", "b": "ready"}
+
+
+def test_indexed_video_ids_ignore_rows_from_other_series(published):
+    _, _, table = published
+    table.add([{"id": "c", "metadata": {"series_id": "other", "video_id": "c"}}])
+
+    assert _indexed_video_ids_for_series(table, "series") == {"a", "b"}
+
+
+class _NoOpenTable:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def table_names(self):
+        return self._connection.table_names()
+
+    def open_table(self, name):
+        raise AssertionError("index health must skip the scan when no video needs indexing")
+
+
+def test_index_health_skips_the_scan_when_no_video_needs_indexing(published):
+    workspace, _, _ = published
+    workspace.get_series.return_value = SimpleNamespace(
+        id="series",
+        videos=[SimpleNamespace(id="a", processed=False, has_transcript=False)],
+    )
+    real_connect = lancedb.connect
+    with patch(
+        "backend.video_summary.infrastructure.rag.agent_memory.index_health.lancedb.connect",
+        side_effect=lambda uri: _NoOpenTable(real_connect(uri)),
+    ):
+        health = inspect(workspace)
+
+    assert health["index_state"] == "ready"
+    assert health["video_states"] == {"a": "not_required"}

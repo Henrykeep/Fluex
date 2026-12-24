@@ -20,6 +20,21 @@ from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
 LOGGER = logging.getLogger(__name__)
 
 
+def _indexed_video_ids_for_series(table, series_id: str) -> set[str]:
+    """一次扫描取出该系列已有索引文档的视频 id，替代逐视频 count_rows。
+
+    只投影 `metadata.video_id` 一列；过滤条件与旧逐视频探针的 series_id
+    部分一致，成员判断等价于旧行为的 `count_rows > 0`。
+    """
+    where = f"metadata.series_id = '{_escape_lance_string(series_id)}'"
+    rows = table.to_lance().to_table(filter=where, columns=["metadata.video_id"]).to_pylist()
+    return {
+        row["metadata.video_id"]
+        for row in rows
+        if isinstance(row.get("metadata.video_id"), str)
+    }
+
+
 def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str | None = None):
     index_state = "missing"
     signatures = {}
@@ -44,14 +59,11 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                     index_state = "stale" if (
                         plan.revision > plan.completed_revision or profile_stale
                     ) else "ready"
-                    if series is not None:
+                    # 系列内没有任何需要索引的视频时跳过扫描（旧路径此时执行 0 次
+                    # count_rows，跳过扫描保持同样的零开销）。
+                    if series is not None and any(video.processed or video.has_transcript for video in series.videos):
                         table = lancedb.connect(str(index_dir)).open_table(INDEX_TABLE_NAME)
-                        for video in series.videos:
-                            if video.processed or video.has_transcript:
-                                where = (f"metadata.series_id = '{_escape_lance_string(series.id)}' "
-                                    f"AND metadata.video_id = '{_escape_lance_string(video.id)}'")
-                                if table.count_rows(where):
-                                    indexed_video_ids.add(video.id)
+                        indexed_video_ids = _indexed_video_ids_for_series(table, series.id)
     except (OSError, ValueError, KeyError, RuntimeError):
         LOGGER.exception("Published RAG index inspection failed")
         index_state = "failed"
