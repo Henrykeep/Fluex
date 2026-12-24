@@ -1723,6 +1723,43 @@ class SqlVideoWorkspace:
             return None
         return VideoNotesDTO(series_id=series_id, video_id=video_id, title=rows[0]["title"], notes=[VideoNoteDTO(id=row["note_id"], title=row["note_title"], content=row["content"], source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()) for row in rows if row["note_id"] is not None])
 
+    def _series_summary_transcript_rows(
+        self,
+        session: Session,
+        series_id: str,
+        video_ids: list[str] | None = None,
+    ) -> tuple[list[Any], list[Any]]:
+        """系列内 header 行（含总结 payload，每视频一行）与分片行（无 payload）。
+
+        `video_ids` 为 `None` 时覆盖全部可见视频；传入列表时两条 SQL 都只
+        限定这些视频，避免为不需要的视频读取 payload 或分片。
+        """
+        restriction = "" if video_ids is None else " AND v.id IN :video_ids"
+        params: dict[str, object] = {"series": series_id, "workspace": self._workspace_id}
+        if video_ids is not None:
+            params["video_ids"] = list(video_ids)
+        header_statement = text(f"""SELECT v.id AS video_id,v.title,v.content_version,
+            su.title AS summary_title,su.payload AS summary_payload,
+            t.video_id AS transcript_video_id,t.content_version AS transcript_content_version,t.duration_ms
+            FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+            LEFT JOIN summaries su ON su.video_id=v.id
+            LEFT JOIN transcripts t ON t.video_id=v.id
+            WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{restriction}
+            ORDER BY v.created_at""")
+        segment_statement = text(f"""SELECT g.video_id,g.start_ms,g.end_ms,g.text
+            FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+            JOIN transcript_segments g ON g.video_id=v.id
+            WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{restriction}
+            ORDER BY v.created_at,g.ordinal""")
+        if video_ids is not None:
+            header_statement = header_statement.bindparams(bindparam("video_ids", expanding=True))
+            segment_statement = segment_statement.bindparams(bindparam("video_ids", expanding=True))
+        header_rows = session.execute(header_statement, params).mappings().all()
+        if not header_rows:
+            return [], []
+        segment_rows = session.execute(segment_statement, params).mappings().all()
+        return header_rows, segment_rows
+
     def get_series_video_assets(self, series_id: str) -> dict[str, dict[str, object]]:
         """Batch-read every visible video's retrieval artifacts in a constant number of SELECTs.
 
@@ -1735,23 +1772,9 @@ class SqlVideoWorkspace:
         健康检查复用；`visual_evidence` 固定为 `None`（与专门读取器一致）。
         """
         with self._sessions() as session:
-            header_rows = session.execute(text("""SELECT v.id AS video_id,v.title,v.content_version,
-                su.title AS summary_title,su.payload AS summary_payload,
-                t.video_id AS transcript_video_id,t.content_version AS transcript_content_version,t.duration_ms
-                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
-                LEFT JOIN summaries su ON su.video_id=v.id
-                LEFT JOIN transcripts t ON t.video_id=v.id
-                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at"""),
-                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            header_rows, segment_rows = self._series_summary_transcript_rows(session, series_id)
             if not header_rows:
                 return {}
-            segment_rows = session.execute(text("""SELECT g.video_id,g.start_ms,g.end_ms,g.text
-                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
-                JOIN transcript_segments g ON g.video_id=v.id
-                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at,g.ordinal"""),
-                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
             note_rows = session.execute(text("""SELECT v.id AS video_id,v.title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN notes n ON n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual'
@@ -1776,34 +1799,14 @@ class SqlVideoWorkspace:
                 WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
                 ORDER BY v.created_at,e.ordinal"""),
                 {"series": series_id, "workspace": self._workspace_id}).mappings().all()
-        segments_by_video: dict[str, list[dict[str, object]]] = {}
-        for row in segment_rows:
-            if row["start_ms"] is None:
-                continue
-            segments_by_video.setdefault(row["video_id"], []).append(
-                {"start_seconds": row["start_ms"] / 1000, "end_seconds": row["end_ms"] / 1000, "text": row["text"]})
-        assets: dict[str, dict[str, object]] = {}
-        for header in header_rows:
-            video_id = header["video_id"]
-            segments = segments_by_video.get(video_id, [])
-            summary = transcript = None
-            if header["summary_payload"] is not None:
-                observe_video_version(video_id, header["content_version"])
-                summary = VideoSummaryDTO(series_id=series_id, video_id=video_id, title=header["summary_title"],
-                    summary=_attach_chapter_image_urls(
-                        _attach_chapter_transcript(_json_object(header["summary_payload"]), segments),
-                        series_id=series_id, video_id=video_id))
-            if header["transcript_video_id"] is not None:
-                # 与 get_video_transcript 一致：转写按 transcripts.content_version 观察。
-                observe_video_version(video_id, header["transcript_content_version"])
-                transcript = VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"],
-                    duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None),
-                    segments=[TranscriptSegmentDTO(start_seconds=item["start_seconds"], end_seconds=item["end_seconds"], text=item["text"]) for item in segments])
-            # 每个可见视频都带齐全部键：缺失制品与逐视频读取器一致地返回 None，
-            # 避免调用方按视频是否存在某类制品去猜测键是否存在。
-            assets[video_id] = {"summary": summary, "transcript": transcript,
+        assets = {
+            video_id: {"summary": summary, "transcript": transcript,
+                # 每个可见视频都带齐全部键：缺失制品与逐视频读取器一致地返回 None，
+                # 避免调用方按视频是否存在某类制品去猜测键是否存在。
                 "notes": None, "knowledge_cards": None,
                 "visual_evidence": None, "ai_summary": None, "ai_summary_visual_evidence": None}
+            for video_id, (summary, transcript) in _summary_transcript_assets(series_id, header_rows, segment_rows).items()
+        }
         notes: dict[str, list[Any]] = {}
         for row in note_rows:
             notes.setdefault(row["video_id"], []).append(row)
@@ -1839,6 +1842,27 @@ class SqlVideoWorkspace:
                 frames=[AiSummaryVisualEvidenceDTO(timestamp_seconds=row["timestamp_ms"] / 1000, text=row["text"])
                     for row in rows if row["id"] is not None])
         return assets
+
+    def get_series_summary_transcript(
+        self,
+        series_id: str,
+        video_ids: list[str] | None = None,
+    ) -> dict[str, dict[str, object]]:
+        """Batch-read summaries and transcripts in two SELECTs, optionally limited to `video_ids`.
+
+        agent 系列全文上下文只需要总结与转写：header 行（含 payload）每视频
+        一行、分片行只取时间与文本，payload 不随分片复制；传入 `video_ids`
+        时两条 SQL 都只限定这些视频。总结 DTO 不做章节转写/截图扩展，与
+        `get_video_summary_context` 逐字段一致；转写与 `get_video_transcript`
+        一致。
+        """
+        with self._sessions() as session:
+            header_rows, segment_rows = self._series_summary_transcript_rows(session, series_id, video_ids)
+        return {
+            video_id: {"summary": summary, "transcript": transcript}
+            for video_id, (summary, transcript) in _summary_transcript_assets(
+                series_id, header_rows, segment_rows, expand_chapters=False).items()
+        }
 
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
@@ -2303,6 +2327,48 @@ def _attach_chapter_image_urls(
             }
         )
     return {**summary, "chapters": enriched_chapters}
+
+
+def _summary_transcript_assets(
+    series_id: str,
+    header_rows: list[Any],
+    segment_rows: list[Any],
+    *,
+    expand_chapters: bool = True,
+) -> dict[str, tuple[VideoSummaryDTO | None, VideoTranscriptDTO | None]]:
+    """把 header/分片行装配为逐视频的总结与转写 DTO，口径与逐视频读取器一致。
+
+    `expand_chapters=False` 时总结保持原始 payload（不做章节转写/截图扩展），
+    与 `get_video_summary_context` 一致，供只消费 payload 字段的调用方使用。
+    """
+    segments_by_video: dict[str, list[dict[str, object]]] = {}
+    for row in segment_rows:
+        if row["start_ms"] is None:
+            continue
+        segments_by_video.setdefault(row["video_id"], []).append(
+            {"start_seconds": row["start_ms"] / 1000, "end_seconds": row["end_ms"] / 1000, "text": row["text"]})
+    assets: dict[str, tuple[VideoSummaryDTO | None, VideoTranscriptDTO | None]] = {}
+    for header in header_rows:
+        video_id = header["video_id"]
+        segments = segments_by_video.get(video_id, [])
+        summary = transcript = None
+        if header["summary_payload"] is not None:
+            observe_video_version(video_id, header["content_version"])
+            payload = _json_object(header["summary_payload"])
+            if expand_chapters:
+                payload = _attach_chapter_image_urls(
+                    _attach_chapter_transcript(payload, segments),
+                    series_id=series_id, video_id=video_id)
+            summary = VideoSummaryDTO(series_id=series_id, video_id=video_id, title=header["summary_title"],
+                summary=payload)
+        if header["transcript_video_id"] is not None:
+            # 与 get_video_transcript 一致：转写按 transcripts.content_version 观察。
+            observe_video_version(video_id, header["transcript_content_version"])
+            transcript = VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"],
+                duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None),
+                segments=[TranscriptSegmentDTO(start_seconds=item["start_seconds"], end_seconds=item["end_seconds"], text=item["text"]) for item in segments])
+        assets[video_id] = (summary, transcript)
+    return assets
 
 
 def _as_optional_seconds(value: object) -> float | None:

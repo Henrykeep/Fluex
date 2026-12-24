@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from time import monotonic
 
 from backend.agent.context.budget import fits_context_budget
@@ -659,18 +659,27 @@ def _build_full_series_context_items(*, workspace, state: AgentGraphState, serie
     if series is None:
         return []
 
+    processed_video_ids = [video.id for video in series.videos if video.processed]
+    if not processed_video_ids:
+        return []
+    # SQL 工作区提供两条 SELECT 的系列批量读取，只取已处理视频；
+    # 测试替身/其他实现在缺失时退回逐视频读取。
+    reader = getattr(workspace, "get_series_summary_transcript", None)
+    batch = reader(series_id, video_ids=processed_video_ids) if callable(reader) else None
+    use_batch = isinstance(batch, Mapping)
     items: list[dict[str, object]] = []
     for video in series.videos:
         if not video.processed:
             continue
         video_state = {**state, "series_id": series_id, "video_id": video.id}
-        summary_item = _build_video_summary_context_item(
-            video_state,
-            workspace.get_video_summary_context(series_id, video.id),
-        )
-        transcript_item = _build_full_transcript_context_item(
-            workspace.get_video_transcript(series_id, video.id),
-        )
+        pair = batch.get(video.id) if use_batch else None
+        if pair is not None:
+            summary, transcript = pair.get("summary"), pair.get("transcript")
+        else:
+            summary = workspace.get_video_summary_context(series_id, video.id)
+            transcript = workspace.get_video_transcript(series_id, video.id)
+        summary_item = _build_video_summary_context_item(video_state, summary)
+        transcript_item = _build_full_transcript_context_item(transcript)
         if transcript_item is None:
             return []
         if summary_item is not None:

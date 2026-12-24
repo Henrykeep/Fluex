@@ -87,3 +87,44 @@ def test_full_series_context_uses_light_summary_read():
     source_types = [item["source_type"] for item in items]
     assert "summary_global" in source_types
     assert "transcript_full" in source_types
+
+
+class _BatchSeriesWorkspace(_ForbiddenFullSummary):
+    """提供系列批量总结/转写能力；逐视频读取必须不被调用。"""
+
+    def __init__(self):
+        self.batch_calls: list[tuple[str, list[str]]] = []
+
+    def get_series(self, series_id: str):
+        return LibrarySeriesDTO(
+            id=series_id,
+            title="Series 1",
+            videos=[LibraryVideoCardDTO(id="video-1", title="Video 1", source_name="v.mp4", processed=True, status="ready")],
+        )
+
+    def get_series_summary_transcript(self, series_id: str, video_ids=None):
+        self.batch_calls.append((series_id, video_ids))
+        return {
+            "video-1": {
+                "summary": _summary(series_id, "video-1"),
+                "transcript": _transcript(series_id, "video-1"),
+            }
+        }
+
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        raise AssertionError("series batch reader must be preferred")
+
+    def get_video_transcript(self, series_id: str, video_id: str):
+        raise AssertionError("series batch reader must be preferred")
+
+
+def test_full_series_context_prefers_the_series_batch_reader():
+    workspace = _BatchSeriesWorkspace()
+    state = {"series_id": "series-1", "video_id": "", "user_message": "hi"}
+
+    items = _build_full_series_context_items(workspace=workspace, state=state, series_id="series-1")
+
+    assert [item["source_type"] for item in items] == ["summary_global", "transcript_full"]
+    assert items == _build_full_series_context_items(
+        workspace=_SeriesWorkspace(), state=state, series_id="series-1")
+    assert workspace.batch_calls == [("series-1", ["video-1"])]
