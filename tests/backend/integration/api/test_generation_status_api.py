@@ -123,7 +123,7 @@ class GenerationStatusApiTests(unittest.TestCase):
         repository = _FakeJobRepository()
         container = replace(container, job_repository=repository)
         source = create_autospec(GetVideoSource, instance=True, spec_set=True)
-        source.run.return_value = None
+        source.run_series.return_value = {"video-1": False, "video-2": False}
         replace_test_services(container, get_video_source=source)
         response = TestClient(create_app(container)).post('/api/series/series-1/generate')
         self.assertEqual(response.status_code, 409)
@@ -135,7 +135,7 @@ class GenerationStatusApiTests(unittest.TestCase):
         repository = _FakeJobRepository(active_video=True)
         container = replace(container, job_repository=repository)
         source = create_autospec(GetVideoSource, instance=True, spec_set=True)
-        source.run.return_value = None
+        source.run_series.return_value = {"video-1": False, "video-2": False}
         replace_test_services(container, get_video_source=source)
 
         response = TestClient(create_app(container)).post("/api/series/series-1/generate")

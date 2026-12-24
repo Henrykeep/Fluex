@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from backend.local.http.app import create_app
+from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
 from backend.video_summary.infrastructure.persistence.models import Job, JobEvent
 from backend.core.ids import new_ulid
@@ -172,3 +173,23 @@ def test_agent_video_job_can_be_recovered_and_cancelled_by_id(generation_client)
     after_cancel = client.get(f"/api/videos/{series_id}/{video_id}/generate/status")
     assert after_cancel.json()["job_id"] == job_id
     assert after_cancel.json()["snapshot"]["status"] == "cancelled"
+
+
+def test_series_generate_submits_when_every_source_media_is_available(generation_client):
+    client, _, series_id, _ = generation_client
+
+    response = client.post(f"/api/series/{series_id}/generate", json={})
+
+    assert response.status_code == 202
+    assert response.json()["resource"] == {"type": "series", "id": series_id}
+
+
+def test_series_generate_rejects_videos_without_local_media(generation_client, mysql_sessions):
+    client, _, series_id, _ = generation_client
+    control = SqlControlPlaneRepository(mysql_sessions)
+    control.create_video(series_id=series_id, title="No Media", source_kind="local")
+
+    response = client.post(f"/api/series/{series_id}/generate", json={})
+
+    assert response.status_code == 409
+    assert "No Media" in response.json()["detail"]

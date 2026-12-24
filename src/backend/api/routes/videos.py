@@ -1076,8 +1076,9 @@ def generate_series_summaries(
             resource_ids=[video.id for video in pending],
             operations=video_operations,
         )
+        sources = container.get_video_source.run_series(series_id, [video.id for video in pending])
         for video in pending:
-            if not (video.is_linked or video.status == "linked") and container.get_video_source.run(series_id, video.id) is None:
+            if not (video.is_linked or video.status == "linked") and not sources.get(video.id, False):
                 raise HTTPException(status_code=409, detail=f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")
             if any((video.id, operation) in active_pairs for operation in video_operations):
                 raise ControlPlaneConflictError(f"video '{video.id}' already has an active generation task")

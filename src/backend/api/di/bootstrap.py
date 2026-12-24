@@ -569,7 +569,7 @@ def build_workspace_services(
         if payload.get('video_ids') is not None:
             pending=[video for video in pending if video.id in payload['video_ids']]
         reporter.update("queue", 0.0, f"正在创建 {len(pending)} 个视频子任务")
-        sources = {video.id: workspace.get_video_source(series_id, video.id) is not None for video in pending}
+        sources = GetVideoSource(workspace).run_series(series_id, [video.id for video in pending])
         for video in pending:
             if not sources[video.id] and not (video.is_linked or video.status == "linked"):
                 raise MediaSourceUnavailableError(f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")

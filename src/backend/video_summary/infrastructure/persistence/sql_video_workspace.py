@@ -621,6 +621,78 @@ class SqlVideoWorkspace:
             for row in rows
         }
 
+    def get_series_video_source_presence(
+        self,
+        series_id: str,
+        video_ids: list[str] | None = None,
+    ) -> dict[str, bool]:
+        """Batch-check the local source media of a series' videos in one SELECT.
+
+        判断口径与逐视频 `get_video_source(...) is not None` 一致：外部媒体
+        路径必须是存在的绝对文件；没有外部路径时，已提交 blob 必须能通过
+        `read_path` 校验（不存在或校验不符即不可用）。`video_ids` 为
+        `None` 时覆盖全部可见视频；传入列表时只查询/遍历这些视频（blob
+        校验是整文件读取，调用方只应传入真正要检查的视频）；显式空列表
+        返回空映射。每行顺带观察视频版本，供任务 claim 的输入版本跟踪。
+        """
+        if video_ids is not None and not video_ids:
+            return {}
+        restriction = "" if video_ids is None else " AND v.id IN :video_ids"
+        params: dict[str, object] = {"series": series_id, "workspace": self._workspace_id}
+        if video_ids is not None:
+            params["video_ids"] = list(video_ids)
+        statement = text(f"""SELECT v.id AS video_id,v.content_version,m.blob_key,m.sha256,m.byte_size,m.media_type,e.source_path AS external_path
+            FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+            LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
+            LEFT JOIN external_media_references e ON e.video_id=v.id
+            WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{restriction}
+            ORDER BY v.created_at""")
+        if video_ids is not None:
+            statement = statement.bindparams(bindparam("video_ids", expanding=True))
+        with self._sessions() as session:
+            rows = session.execute(statement, params).mappings().all()
+        presence: dict[str, bool] = {}
+        for row in rows:
+            video_id = row["video_id"]
+            observe_video_version(video_id, row["content_version"])
+            presence[video_id] = self._source_media_available(
+                series_id=series_id,
+                video_id=video_id,
+                external_path=row["external_path"],
+                blob_key=row["blob_key"],
+                sha256=row["sha256"],
+                byte_size=row["byte_size"],
+                media_type=row["media_type"],
+            )
+        return presence
+
+    def _source_media_available(
+        self,
+        *,
+        series_id: str,
+        video_id: str,
+        external_path: str | None,
+        blob_key: str | None,
+        sha256: str | None,
+        byte_size: int | None,
+        media_type: str | None,
+    ) -> bool:
+        """与 `get_video_source` 返回非 None 同口径的源媒体可用性判断。"""
+        if external_path is not None:
+            path = Path(external_path)
+            return path.is_absolute() and path.is_file()
+        if blob_key is None:
+            return False
+        try:
+            self._blobs.read_path(BlobReference(blob_key, sha256, byte_size, media_type))
+        except BlobStoreError:
+            LOGGER.exception(
+                "failed to read video source",
+                extra={"series_id": series_id, "video_id": video_id, "blob_key": blob_key},
+            )
+            return False
+        return True
+
     def has_processed_video(self, series_id: str) -> bool:
         """Check whether any published series video has a summary, without loading cards."""
         with self._sessions() as session:
