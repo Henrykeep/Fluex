@@ -11,6 +11,7 @@ from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
     INDEX_TABLE_NAME,
     _build_video_signature,
     _escape_lance_string,
+    _load_series_video_assets,
     _read_signature_file,
     _table_exists,
 )
@@ -58,6 +59,16 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
 
     video_states = {}
     if series is not None:
+        # 每个系列固定条数 SELECT 取回全部视频制品，避免逐视频读取签名输入；
+        # 只有确实需要比对新签名时才批量加载（索引缺失/失败或全部无需索引时不加载）。
+        assets_by_video = None
+
+        def _assets_for(video):
+            nonlocal assets_by_video
+            if assets_by_video is None:
+                assets_by_video = _load_series_video_assets(workspace, series)
+            return assets_by_video[video.id]
+
         for video in series.videos:
             if not video.processed and not video.has_transcript:
                 video_states[video.id] = "not_required"
@@ -69,7 +80,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
             prefix = f"{series_id}:{video.id}:"
             if video.id not in indexed_video_ids or not any(value.startswith(prefix) for value in stored):
                 video_states[video.id] = "missing"
-            elif profile_stale or _build_video_signature(workspace, series, video) not in stored:
+            elif profile_stale or _build_video_signature(workspace, series, video, assets=_assets_for(video)) not in stored:
                 video_states[video.id] = "stale"
             else:
                 video_states[video.id] = "ready"

@@ -27,7 +27,7 @@ def published(tmp_path):
     _write_signature_file(str(index_dir), INDEX_TABLE_NAME, signatures)
     (index_dir / "embedding-profile.json").write_text(json.dumps(PROFILE), encoding="utf-8")
     with patch("backend.video_summary.infrastructure.rag.agent_memory.index_health._build_video_signature",
-        side_effect=lambda _workspace, series, video: f"{series.id}:{video.id}:current"):
+        side_effect=lambda _workspace, series, video, **_: f"{series.id}:{video.id}:current"):
         yield workspace, index_dir, table
 
 

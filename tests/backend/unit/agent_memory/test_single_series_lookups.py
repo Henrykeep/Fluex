@@ -11,7 +11,7 @@ from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
 
 
 class _SingleSeriesWorkspace:
-    """Only answers `get_series`; any whole-workspace scan fails the test."""
+    """Only answers `get_series` (plus an empty asset batch); any whole-workspace scan fails the test."""
 
     def __init__(self, series):
         self._series = series
@@ -20,6 +20,9 @@ class _SingleSeriesWorkspace:
         if self._series is None or self._series.id != series_id:
             return None
         return self._series
+
+    def get_series_video_assets(self, series_id):
+        return {}
 
     def list_series(self):
         raise AssertionError("single-series reads must not scan the workspace")
@@ -33,6 +36,9 @@ class _BatchWorkspace:
 
     def list_series(self):
         return list(self._series)
+
+    def get_series_video_assets(self, series_id):
+        return {}
 
     def get_series(self, series_id):
         raise AssertionError("batch builders must reuse the listed series")
@@ -72,7 +78,7 @@ def test_series_signature_reads_the_requested_series_directly():
 
     with patch(
         "backend.video_summary.infrastructure.rag.agent_memory.retrieval._build_video_signature",
-        side_effect=lambda _workspace, series, video: f"{series.id}:{video.id}",
+        side_effect=lambda _workspace, series, video, **_: f"{series.id}:{video.id}",
     ):
         assert _build_series_signature(workspace, "series-1") == (
             "series-1:video-a",
@@ -103,7 +109,7 @@ def test_series_signatures_reuse_the_listed_series():
 
     with patch(
         "backend.video_summary.infrastructure.rag.agent_memory.retrieval._build_video_signature",
-        side_effect=lambda _workspace, series, video: f"{series.id}:{video.id}",
+        side_effect=lambda _workspace, series, video, **_: f"{series.id}:{video.id}",
     ):
         assert _build_series_signatures(workspace) == {
             "series-1": ("series-1:video-a", "series-1:video-b"),

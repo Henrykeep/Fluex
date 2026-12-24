@@ -1723,6 +1723,123 @@ class SqlVideoWorkspace:
             return None
         return VideoNotesDTO(series_id=series_id, video_id=video_id, title=rows[0]["title"], notes=[VideoNoteDTO(id=row["note_id"], title=row["note_title"], content=row["content"], source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()) for row in rows if row["note_id"] is not None])
 
+    def get_series_video_assets(self, series_id: str) -> dict[str, dict[str, object]]:
+        """Batch-read every visible video's retrieval artifacts in a constant number of SELECTs.
+
+        每个系列的查询数与视频数量无关（固定 6 条）。总结/转写头与分片分两条
+        SELECT：header 行每视频一行、分片行只取时间与文本，payload 不会随分片
+        数量逐行复制。返回的 DTO 与逐视频调用 `get_video_summary` /
+        `get_video_transcript` / `get_video_notes` / `get_video_knowledge_cards` /
+        `get_video_ai_summary` / `get_video_ai_summary_visual_evidence` 逐字段
+        一致（含 `observe_video_version` 的版本取值），供 RAG 索引构建与签名
+        健康检查复用；`visual_evidence` 固定为 `None`（与专门读取器一致）。
+        """
+        with self._sessions() as session:
+            header_rows = session.execute(text("""SELECT v.id AS video_id,v.title,v.content_version,
+                su.title AS summary_title,su.payload AS summary_payload,
+                t.video_id AS transcript_video_id,t.content_version AS transcript_content_version,t.duration_ms
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN summaries su ON su.video_id=v.id
+                LEFT JOIN transcripts t ON t.video_id=v.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            if not header_rows:
+                return {}
+            segment_rows = session.execute(text("""SELECT g.video_id,g.start_ms,g.end_ms,g.text
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                JOIN transcript_segments g ON g.video_id=v.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at,g.ordinal"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            note_rows = session.execute(text("""SELECT v.id AS video_id,v.title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN notes n ON n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual'
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at,n.updated_at DESC"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            card_rows = session.execute(text("""SELECT v.id AS video_id,v.title,kc.id AS card_id,kc.title AS card_title,kc.kind,kc.summary,kc.details,kc.tags,kc.keywords,kc.related_card_ids
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN knowledge_cards kc ON kc.video_id=v.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at,kc.ordinal"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            ai_rows = session.execute(text("""SELECT v.id AS video_id,a.video_id AS ai_video_id,a.title,a.content,a.citations,a.created_at,a.updated_at
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN ai_summaries a ON a.video_id=v.id AND a.status='ready'
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+            evidence_rows = session.execute(text("""SELECT v.id AS video_id,e.id,e.timestamp_ms,e.text
+                FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
+                LEFT JOIN ai_summary_visual_evidence e ON e.video_id=v.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
+                ORDER BY v.created_at,e.ordinal"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().all()
+        segments_by_video: dict[str, list[dict[str, object]]] = {}
+        for row in segment_rows:
+            if row["start_ms"] is None:
+                continue
+            segments_by_video.setdefault(row["video_id"], []).append(
+                {"start_seconds": row["start_ms"] / 1000, "end_seconds": row["end_ms"] / 1000, "text": row["text"]})
+        assets: dict[str, dict[str, object]] = {}
+        for header in header_rows:
+            video_id = header["video_id"]
+            segments = segments_by_video.get(video_id, [])
+            summary = transcript = None
+            if header["summary_payload"] is not None:
+                observe_video_version(video_id, header["content_version"])
+                summary = VideoSummaryDTO(series_id=series_id, video_id=video_id, title=header["summary_title"],
+                    summary=_attach_chapter_image_urls(
+                        _attach_chapter_transcript(_json_object(header["summary_payload"]), segments),
+                        series_id=series_id, video_id=video_id))
+            if header["transcript_video_id"] is not None:
+                # 与 get_video_transcript 一致：转写按 transcripts.content_version 观察。
+                observe_video_version(video_id, header["transcript_content_version"])
+                transcript = VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"],
+                    duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None),
+                    segments=[TranscriptSegmentDTO(start_seconds=item["start_seconds"], end_seconds=item["end_seconds"], text=item["text"]) for item in segments])
+            # 每个可见视频都带齐全部键：缺失制品与逐视频读取器一致地返回 None，
+            # 避免调用方按视频是否存在某类制品去猜测键是否存在。
+            assets[video_id] = {"summary": summary, "transcript": transcript,
+                "notes": None, "knowledge_cards": None,
+                "visual_evidence": None, "ai_summary": None, "ai_summary_visual_evidence": None}
+        notes: dict[str, list[Any]] = {}
+        for row in note_rows:
+            notes.setdefault(row["video_id"], []).append(row)
+        for video_id, rows in notes.items():
+            assets.setdefault(video_id, {})["notes"] = VideoNotesDTO(series_id=series_id, video_id=video_id,
+                title=rows[0]["title"], notes=[VideoNoteDTO(id=row["note_id"], title=row["note_title"], content=row["content"],
+                    source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat())
+                    for row in rows if row["note_id"] is not None])
+        cards: dict[str, list[Any]] = {}
+        for row in card_rows:
+            cards.setdefault(row["video_id"], []).append(row)
+        for video_id, rows in cards.items():
+            assets.setdefault(video_id, {})["knowledge_cards"] = VideoKnowledgeCardsDTO(series_id=series_id, video_id=video_id,
+                title=rows[0]["title"], cards=[KnowledgeCardDTO(id=row["card_id"], title=row["card_title"], kind=row["kind"],
+                    summary=row["summary"], details=row["details"], tags=_json_list(row["tags"]),
+                    keywords=_json_list(row["keywords"]), related_card_ids=_json_list(row["related_card_ids"]))
+                    for row in rows if row["card_id"] is not None])
+        ai_summaries: dict[str, Any] = {}
+        for row in ai_rows:
+            if row["ai_video_id"] is not None:
+                ai_summaries[row["video_id"]] = row
+        for video_id, row in ai_summaries.items():
+            assets.setdefault(video_id, {})["ai_summary"] = VideoAiSummaryDTO(series_id=series_id, video_id=video_id,
+                title=row["title"], content=row["content"], created_at=row["created_at"].isoformat(),
+                updated_at=row["updated_at"].isoformat(),
+                citations=[CitationReference.model_validate(item) for item in _json_list_of_objects(row["citations"])])
+        evidence: dict[str, list[Any]] = {}
+        for row in evidence_rows:
+            evidence.setdefault(row["video_id"], []).append(row)
+        for video_id, rows in evidence.items():
+            assets.setdefault(video_id, {})["ai_summary_visual_evidence"] = VideoAiSummaryVisualEvidenceDTO(
+                series_id=series_id, video_id=video_id,
+                frames=[AiSummaryVisualEvidenceDTO(timestamp_seconds=row["timestamp_ms"] / 1000, text=row["text"])
+                    for row in rows if row["id"] is not None])
+        return assets
+
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
         with self._sessions() as session:

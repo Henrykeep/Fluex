@@ -83,6 +83,43 @@ class _TrackingWorkspace:
         return None
 
 
+class _BatchWorkspace(_TrackingWorkspace):
+    """提供 SQL 批量读取能力；单测断言逐视频读取器完全不被调用。"""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.batch_calls: list[str] = []
+
+    def get_series_video_assets(self, series_id):
+        self.batch_calls.append(series_id)
+        return {
+            video.id: {
+                "summary": None,
+                "transcript": None,
+                "notes": VideoNotesDTO(
+                    series_id=series_id,
+                    video_id=video.id,
+                    title=f"Video {video.id}",
+                    notes=[
+                        VideoNoteDTO(
+                            id=f"note-{video.id}",
+                            title="Note",
+                            content=self.note_contents[video.id],
+                            source="manual",
+                            created_at="",
+                            updated_at="",
+                        )
+                    ],
+                ),
+                "knowledge_cards": None,
+                "visual_evidence": None,
+                "ai_summary": None,
+                "ai_summary_visual_evidence": None,
+            }
+            for video in self._series.videos
+        }
+
+
 def _series():
     return SimpleNamespace(
         id="series-1",
@@ -112,6 +149,19 @@ def test_signatures_and_documents_match_the_separate_builders():
     assert documents == _build_documents(reference_workspace)
     assert any(document.metadata["source_type"] == "note" for document in documents)
     _assert_each_artifact_read_once(workspace)
+
+
+def test_signatures_and_documents_prefer_the_series_batch_reader():
+    workspace = _BatchWorkspace(_series())
+    reference = _TrackingWorkspace(_series())
+
+    signatures, documents = _build_signatures_and_documents(workspace)
+
+    assert signatures == _build_series_signatures(reference)
+    assert documents == _build_documents(reference)
+    # 批量读取每个系列只调用一次，逐视频读取器全部绕过。
+    assert workspace.batch_calls == ["series-1"]
+    assert workspace.reads == []
 
 
 def test_refresh_all_reads_each_artifact_once_per_video(tmp_path):

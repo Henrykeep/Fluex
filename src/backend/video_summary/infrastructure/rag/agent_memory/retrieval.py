@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 import hashlib
@@ -925,6 +926,36 @@ def _load_video_assets(workspace: VideoLibraryReader, series_id: str, video_id: 
     )
 
 
+_EMPTY_VIDEO_ASSETS: dict[str, object] = {
+    "summary": None,
+    "transcript": None,
+    "notes": None,
+    "knowledge_cards": None,
+    "visual_evidence": None,
+    "ai_summary": None,
+    "ai_summary_visual_evidence": None,
+}
+
+
+def _load_series_video_assets(workspace: VideoLibraryReader, series) -> dict[str, _VideoAssets]:
+    """一次取回一个系列每个视频的检索制品，优先使用批量读取能力。
+
+    SQL 实现提供 `get_series_video_assets`（每个系列固定条数 SELECT），
+    测试替身没有该能力时退回逐视频读取，返回的 DTO 与逐视频路径一致。
+    返回值不是映射（Mock 替身的自动属性等）同样按"无批量能力"处理；
+    批量结果里缺席的视频按"全无制品"补全——SQL 实现覆盖全部可见视频，
+    缺席只可能出现在测试替身上。
+    """
+    reader = getattr(workspace, "get_series_video_assets", None)
+    batch = reader(series.id) if reader is not None else None
+    if not isinstance(batch, Mapping):
+        return {video.id: _load_video_assets(workspace, series.id, video.id) for video in series.videos}
+    return {
+        video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(batch.get(video.id) or {})})
+        for video in series.videos
+    }
+
+
 def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMap:
     """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。"""
     signatures: SeriesSignatureMap = {}
@@ -946,7 +977,11 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
 
 def _series_signature(workspace: VideoLibraryReader, series) -> SeriesSignature:
     """用已加载的 series 生成签名，供全量与单系列路径复用。"""
-    return tuple(sorted(_build_video_signature(workspace, series, video) for video in series.videos))
+    assets_by_video = _load_series_video_assets(workspace, series)
+    return tuple(sorted(
+        _build_video_signature(workspace, series, video, assets=assets_by_video[video.id])
+        for video in series.videos
+    ))
 
 
 def _build_video_signature(
@@ -1069,10 +1104,11 @@ def _series_signature_and_documents(
     series,
 ) -> tuple[SeriesSignature, list[RetrievalDocument]]:
     """用已加载的 series 同时生成签名与文档，共享每个视频的制品读取。"""
+    assets_by_video = _load_series_video_assets(workspace, series)
     parts: list[str] = []
     documents: list[RetrievalDocument] = []
     for video in series.videos:
-        assets = _load_video_assets(workspace, series.id, video.id)
+        assets = assets_by_video[video.id]
         parts.append(_build_video_signature(workspace, series, video, assets=assets))
         documents.extend(
             _build_documents_for_video(workspace, series_id=series.id, video_id=video.id, assets=assets)
