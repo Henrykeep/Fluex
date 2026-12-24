@@ -93,3 +93,30 @@ def test_series_study_plan_uses_one_batch_summary_read(stored_video, mysql_sessi
     asyncio.run(GenerateStudyPlan(_PerVideoReader(workspace), reference).for_series(series_id, daily_minutes=30))
     assert generator.prompt_videos == reference.prompt_videos
     assert {video["video"] for video in generator.prompt_videos} == {"First.", "Second.", "Third."}
+
+
+def test_series_study_plan_skips_videos_without_summary(stored_video, mysql_sessions):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    transcript_only_id = control.create_video(series_id=series_id, title="Transcript Only", source_kind="local")
+    _seed_summary(mysql_sessions, video_id=video_id, sentence="First.")
+    with mysql_sessions.begin() as session:
+        session.execute(text("INSERT INTO transcripts (video_id,content_version,language,source_type) VALUES (:video,1,'zh','asr')"),
+            {"video": transcript_only_id})
+        session.execute(text("""INSERT INTO transcript_segments (id,video_id,content_version,ordinal,start_ms,end_ms,text)
+            VALUES (:id,:video,1,0,0,2000,'pending line')"""),
+            {"id": new_ulid(), "video": transcript_only_id})
+
+    generator = _RecordingStudyPlanGenerator()
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        plan = asyncio.run(GenerateStudyPlan(workspace, generator).for_series(series_id, daily_minutes=30))
+    finally:
+        stop()
+
+    selects = _selects(statements)
+    # 批量映射存在该视频 key（值为 None）：直接跳过，不触发逐视频回退。
+    assert sum("summary_payload" in item for item in selects) == 1
+    assert not any("FROM summaries su JOIN videos v" in item for item in selects)
+    assert [video["video"] for video in generator.prompt_videos] == ["First."]
+    assert plan is not None

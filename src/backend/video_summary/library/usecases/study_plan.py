@@ -288,7 +288,7 @@ class GenerateStudyPlan:
 
     async def for_series(self, series_id: str, *, daily_minutes: int) -> dict[str, Any] | None:
         series = self._workspace.get_series(series_id)
-        if series is None:
+        if series is None or not series.videos:
             return None
         # SQL 工作区按系列一次批量取回 payload-only 总结；其余实现逐视频读取。
         reader = getattr(self._workspace, "get_series_summary_contexts", None)

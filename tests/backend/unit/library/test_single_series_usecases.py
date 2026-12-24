@@ -439,6 +439,14 @@ def test_series_study_plan_falls_back_for_videos_missing_from_the_batch():
     assert [video["video"] for video in generator.prompt_videos] == ["Batch Title", "Fallback Title"]
 
 
+def test_series_study_plan_skips_reads_for_an_empty_series():
+    workspace = _BatchStudyPlanWorkspace(_series(videos=[]))
+    generator = _RecordingStudyPlanGenerator()
+
+    assert asyncio.run(GenerateStudyPlan(workspace, generator).for_series("series-1", daily_minutes=30)) is None
+    assert workspace.batch_calls == []
+
+
 def test_series_summary_generation_reads_the_requested_series_directly():
     workspace = _SingleSeriesWorkspace(_series())
     use_case = GenerateSeriesSummaryFromLibrary(workspace, generator=None, progress_tracker=None)
