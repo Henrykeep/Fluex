@@ -381,7 +381,7 @@ class SeriesRetrievalService:
             )
             nodes = retriever.retrieve(query)
         active_video_ids: dict[object, set[str]] = {}
-        transcripts: dict[str, object] = {}
+        transcripts = _prefetch_transcript_hits(self._workspace, series_id, nodes) if expand_context else {}
         hits: list[dict[str, object]] = []
         for item in nodes:
             metadata = dict(getattr(item.node, "metadata", {}) or {})
@@ -953,6 +953,36 @@ def _load_series_video_assets(workspace: VideoLibraryReader, series) -> dict[str
     return {
         video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(batch.get(video.id) or {})})
         for video in series.videos
+    }
+
+
+def _prefetch_transcript_hits(workspace: VideoLibraryReader, series_id: str, nodes) -> dict[str, object]:
+    """一次批量取回转写命中所属视频的整份转写；缺批量能力时返回空映射。
+
+    返回映射覆盖本轮全部 transcript_chunk 命中的视频（同一视频只请求
+    一次）；映射缺席的视频由调用方按命中逐视频读取，批量能力缺失或返回
+    非映射时整段退回逐视频读取。命中只涉及一个视频时不批量：批量读取
+    header+分片仍是 2 条 SELECT（且顺带读 summary payload），逐视频路径
+    只需 1 条，交给调用方的懒回退更省。
+    """
+    video_ids: list[str] = []
+    for item in nodes:
+        metadata = dict(getattr(item.node, "metadata", {}) or {})
+        if metadata.get("source_type") != "transcript_chunk":
+            continue
+        video_id = metadata.get("video_id")
+        if isinstance(video_id, str) and video_id and video_id not in video_ids:
+            video_ids.append(video_id)
+    if len(video_ids) < 2:
+        return {}
+    reader = getattr(workspace, "get_series_summary_transcript", None)
+    batch = reader(series_id, video_ids=video_ids) if callable(reader) else None
+    if not isinstance(batch, Mapping):
+        return {}
+    return {
+        video_id: pair["transcript"]
+        for video_id, pair in batch.items()
+        if isinstance(pair, Mapping) and "transcript" in pair
     }
 
 
