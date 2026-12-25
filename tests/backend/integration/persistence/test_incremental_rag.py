@@ -170,3 +170,41 @@ def test_rag_source_respects_ownership_and_removes_deleted_notes(stored_video,my
         SqlJobRepository(mysql_sessions).request_index_refresh(foreign_id,action='upsert_video',video_id=video_id)
     assert workspace.delete_video_note(series_id,video_id,note.id)
     assert workspace.get_rag_documents(series_id,video_id) == []
+
+
+def test_incremental_single_video_upsert_scopes_the_workspace_batch(stored_video, mysql_sessions, tmp_path, monkeypatch):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    unchanged = [
+        control.create_video(series_id=series_id, title=f"VIDEO-{index}", source_kind="local")
+        for index in range(2)
+    ]
+    for index, target in enumerate([video_id, *unchanged]):
+        workspace.create_video_note(series_id, target, title=f"Note {index}", content=f"body {index}", source="manual")
+    embed = MockEmbedding(embed_dim=32)
+    source = tmp_path / "source"
+    SeriesRetrievalService(workspace=workspace, db_uri=str(source), embed_model=embed).refresh_all()
+
+    captured = {}
+    original = workspace.get_video_assets_by_series
+
+    def spy(series_ids, *, video_ids=None):
+        batch = original(series_ids, video_ids=video_ids)
+        captured["video_ids"] = video_ids
+        captured["videos"] = {video for assets in batch.values() for video in assets}
+        return batch
+
+    monkeypatch.setattr(workspace, "get_video_assets_by_series", spy)
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        target_dir = tmp_path / "target"
+        SeriesRetrievalService(workspace=workspace, db_uri=str(target_dir), embed_model=embed).refresh_incremental(
+            source, [{"action": "upsert_video", "series_id": series_id, "video_id": video_id}])
+    finally:
+        stop()
+
+    # 单个变更只读/装配该视频：未变更视频既不进 SQL 过滤也不进批量映射。
+    assert captured["video_ids"] == [video_id]
+    assert captured["videos"] == {video_id}
+    selects = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 7

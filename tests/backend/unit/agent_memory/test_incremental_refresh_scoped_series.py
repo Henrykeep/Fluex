@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from llama_index.core.embeddings import MockEmbedding
+import pytest
 
 from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
     INDEX_TABLE_NAME,
@@ -163,3 +164,29 @@ def test_incremental_video_delete_needs_no_series_read(tmp_path):
     assert any(part.startswith("series-1:video-a:") for part in signatures["series-1"])
     assert not any(part.startswith("series-1:video-b:") for part in signatures["series-1"])
     assert signatures["series-2"] == _read_signature_file(str(source), INDEX_TABLE_NAME)["series-2"]
+
+
+def test_pre_cancelled_incremental_refresh_reads_nothing(tmp_path):
+    workspace = _workspace()
+    source = _build_source(tmp_path, workspace)
+
+    def cancelled():
+        raise RuntimeError("cancelled before refresh")
+
+    with pytest.raises(RuntimeError, match="cancelled before refresh"):
+        SeriesRetrievalService(
+            workspace=workspace,
+            db_uri=str(tmp_path / "target"),
+            embed_model=MockEmbedding(embed_dim=8),
+        ).refresh_incremental(
+            source,
+            [
+                {"action": "upsert_video", "series_id": "series-1", "video_id": "video-a"},
+                {"action": "refresh_series", "series_id": "series-2"},
+            ],
+            check_cancelled=cancelled,
+        )
+
+    # 预取消任务不加载任何系列、不读取任何制品。
+    assert workspace.get_series_calls == []
+    assert workspace.reads == []

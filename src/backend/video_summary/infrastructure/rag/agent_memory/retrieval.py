@@ -212,7 +212,8 @@ class SeriesRetrievalService:
             lancedb.connect(self._db_uri).clone_table(INDEX_TABLE_NAME, source.to_lance().uri)
             copyfile(source_dir / "embedding-profile.json", Path(self._db_uri) / "embedding-profile.json")
             loaded_series: dict[str, LibrarySeriesDTO | None] = {}
-            series_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
+            whole_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
+            scoped_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
 
             def load_series(series_id: str) -> LibrarySeriesDTO | None:
                 """只加载本次变更涉及的系列，同一系列的多次变更复用同一次读取。"""
@@ -220,25 +221,49 @@ class SeriesRetrievalService:
                     loaded_series[series_id] = self._workspace.get_series(series_id)
                 return loaded_series[series_id]
 
-            # upsert/refresh 涉及的系列制品一次取回（固定 6 条 SELECT），替代逐视频读取。
-            touched_series: dict[str, LibrarySeriesDTO] = {}
+            # 预取消任务不读取任何系列或制品。
+            if check_cancelled is not None:
+                check_cancelled()
+            # refresh_series 取整系列制品；upsert 只取本次变更的视频，避免整系列放大。
+            whole_series: dict[str, LibrarySeriesDTO] = {}
+            scoped_videos: dict[str, set[str]] = {}
             for change in changes:
-                if change["action"] in {"upsert_video", "refresh_series"}:
+                if change["action"] == "refresh_series":
                     touched = load_series(change["series_id"])
                     if touched is not None:
-                        touched_series[touched.id] = touched
-            asset_batch = (
-                _workspace_asset_batch(self._workspace, list(touched_series.values()))
-                if touched_series else None
+                        whole_series[touched.id] = touched
+                elif change["action"] == "upsert_video":
+                    touched = load_series(change["series_id"])
+                    if touched is not None:
+                        scoped_videos.setdefault(touched.id, set()).add(change["video_id"])
+            for series_id in whole_series:
+                scoped_videos.pop(series_id, None)
+            whole_batch = (
+                _workspace_asset_batch(self._workspace, list(whole_series.values()))
+                if whole_series else None
+            )
+            scoped_batch = (
+                _workspace_asset_batch(self._workspace,
+                    [loaded_series[series_id] for series_id in scoped_videos],
+                    video_ids=sorted({video_id for ids in scoped_videos.values() for video_id in ids}))
+                if scoped_videos else None
             )
 
-            def assets_for_series(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
-                """把批量制品按系列切分并缓存；无批量能力时返回 `None`，调用方逐视频回退。"""
-                if series.id not in series_assets_cache:
-                    series_assets_cache[series.id] = (
-                        _series_assets_from_batch(series, asset_batch) if asset_batch is not None else None
-                    )
-                return series_assets_cache[series.id]
+            def whole_assets_for(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
+                """整系列批量制品切分并缓存；无批量能力时返回 `None`，调用方逐视频回退。"""
+                if series.id not in whole_assets_cache:
+                    whole_assets_cache[series.id] = (
+                        _series_assets_from_batch(series, whole_batch) if whole_batch is not None else None)
+                return whole_assets_cache[series.id]
+
+            def scoped_assets_for(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
+                """本次变更视频的批量制品切分并缓存；未变更视频不装配、不读取。"""
+                if series.id not in scoped_assets_cache:
+                    video_ids = [video.id for video in series.videos if video.id in scoped_videos.get(series.id, ())]
+                    scoped_assets_cache[series.id] = (
+                        _video_assets_from_batch(series.id, video_ids, scoped_batch)
+                        if scoped_batch is not None else None)
+                return scoped_assets_cache[series.id]
 
             for completed, change in enumerate(changes, start=1):
                 if check_cancelled is not None:
@@ -252,7 +277,7 @@ class SeriesRetrievalService:
                     video = next((item for item in series.videos if item.id == video_id), None) if series else None
                     assets = None
                     if video and action == "upsert_video":
-                        batch_assets = assets_for_series(series)
+                        batch_assets = scoped_assets_for(series)
                         assets = batch_assets.get(video_id) if batch_assets is not None else None
                         if assets is None:
                             assets = _load_video_assets(self._workspace, series_id, video_id)
@@ -274,7 +299,7 @@ class SeriesRetrievalService:
                     target_series = load_series(series_id) if action == "refresh_series" else None
                     signature, documents = (
                         _series_signature_and_documents(self._workspace, target_series,
-                            assets_by_video=assets_for_series(target_series))
+                            assets_by_video=whole_assets_for(target_series))
                         if target_series is not None else ((), [])
                     )
                     reuse = self._existing_vectors(_series_rows_where(series_id)) if signature else {}
@@ -1014,10 +1039,13 @@ def _prefetch_transcript_hits(workspace: VideoLibraryReader, series_id: str, nod
     }
 
 
-def _workspace_asset_batch(workspace: VideoLibraryReader, series_items) -> object:
-    """一次取回整个工作区的检索制品映射；无批量能力时返回 `None`。"""
+def _workspace_asset_batch(workspace: VideoLibraryReader, series_items, *, video_ids=None) -> object:
+    """一次取回检索制品映射；提供 `video_ids` 时只取这些视频。无批量能力时返回 `None`。"""
     reader = getattr(workspace, "get_video_assets_by_series", None)
-    batch = reader([series.id for series in series_items]) if callable(reader) else None
+    if not callable(reader):
+        return None
+    series_ids = [series.id for series in series_items]
+    batch = reader(series_ids, video_ids=video_ids) if video_ids is not None else reader(series_ids)
     return batch if isinstance(batch, Mapping) else None
 
 
@@ -1029,6 +1057,17 @@ def _series_assets_from_batch(series, batch) -> dict[str, _VideoAssets] | None:
     return {
         video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video.id) or {})})
         for video in series.videos
+    }
+
+
+def _video_assets_from_batch(series_id: str, video_ids, batch) -> dict[str, _VideoAssets] | None:
+    """只把指定视频装配为 `_VideoAssets`；系列在批量映射中缺席时返回 `None`。"""
+    series_assets = batch.get(series_id)
+    if not isinstance(series_assets, Mapping):
+        return None
+    return {
+        video_id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video_id) or {})})
+        for video_id in video_ids
     }
 
 

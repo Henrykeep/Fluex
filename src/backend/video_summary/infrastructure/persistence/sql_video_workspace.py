@@ -2045,57 +2045,68 @@ class SqlVideoWorkspace:
         return _assemble_video_assets(series_id, header_rows=header_rows, segment_rows=segment_rows,
             note_rows=note_rows, card_rows=card_rows, ai_rows=ai_rows, evidence_rows=evidence_rows)
 
-    def get_video_assets_by_series(self, series_ids: list[str]) -> dict[str, dict[str, dict[str, object]]]:
+    def get_video_assets_by_series(
+        self, series_ids: list[str], *, video_ids: list[str] | None = None,
+    ) -> dict[str, dict[str, dict[str, object]]]:
         """一次取回多个系列的检索制品，查询数与系列/视频数量无关（固定 6 条）。
 
         与逐系列调用 `get_series_video_assets` 逐字段一致，行集只按 `series_id`
         分组；供 RAG 签名在一次检索中覆盖整个工作区。传入空列表时零查询，
-        没有任何视频的系列返回空映射。
+        没有任何视频的系列返回空映射。`video_ids` 提供时只取这些视频的行
+        （增量刷新只变更少量视频时避免整系列放大）。
         """
         if not series_ids:
             return {}
+        if video_ids is not None and not video_ids:
+            return {series_id: {} for series_id in series_ids}
         params = {"series": list(series_ids), "workspace": self._workspace_id}
+        video_filter = ""
+        binds = [bindparam("series", expanding=True)]
+        if video_ids is not None:
+            params["videos"] = list(video_ids)
+            video_filter = " AND v.id IN :videos"
+            binds.append(bindparam("videos", expanding=True))
         with self._sessions() as session:
-            header_rows = session.execute(text("""SELECT s.id AS series_id,v.id AS video_id,v.title,v.content_version,
+            header_rows = session.execute(text(f"""SELECT s.id AS series_id,v.id AS video_id,v.title,v.content_version,
                 su.title AS summary_title,su.payload AS summary_payload,
                 t.video_id AS transcript_video_id,t.content_version AS transcript_content_version,t.duration_ms
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN summaries su ON su.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at""").bindparams(*binds),
                 params).mappings().all()
             if not header_rows:
                 return {series_id: {} for series_id in series_ids}
-            segment_rows = session.execute(text("""SELECT s.id AS series_id,g.video_id,g.start_ms,g.end_ms,g.text
+            segment_rows = session.execute(text(f"""SELECT s.id AS series_id,g.video_id,g.start_ms,g.end_ms,g.text
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 JOIN transcript_segments g ON g.video_id=v.id
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at,g.ordinal""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at,g.ordinal""").bindparams(*binds),
                 params).mappings().all()
-            note_rows = session.execute(text("""SELECT s.id AS series_id,v.id AS video_id,v.title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
+            note_rows = session.execute(text(f"""SELECT s.id AS series_id,v.id AS video_id,v.title,n.id AS note_id,n.title AS note_title,n.content,n.source,n.created_at,n.updated_at
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN notes n ON n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual'
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at,n.updated_at DESC""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at,n.updated_at DESC""").bindparams(*binds),
                 params).mappings().all()
-            card_rows = session.execute(text("""SELECT s.id AS series_id,v.id AS video_id,v.title,kc.id AS card_id,kc.title AS card_title,kc.kind,kc.summary,kc.details,kc.tags,kc.keywords,kc.related_card_ids
+            card_rows = session.execute(text(f"""SELECT s.id AS series_id,v.id AS video_id,v.title,kc.id AS card_id,kc.title AS card_title,kc.kind,kc.summary,kc.details,kc.tags,kc.keywords,kc.related_card_ids
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN knowledge_cards kc ON kc.video_id=v.id
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at,kc.ordinal""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at,kc.ordinal""").bindparams(*binds),
                 params).mappings().all()
-            ai_rows = session.execute(text("""SELECT s.id AS series_id,v.id AS video_id,a.video_id AS ai_video_id,a.title,a.content,a.citations,a.created_at,a.updated_at
+            ai_rows = session.execute(text(f"""SELECT s.id AS series_id,v.id AS video_id,a.video_id AS ai_video_id,a.title,a.content,a.citations,a.created_at,a.updated_at
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN ai_summaries a ON a.video_id=v.id AND a.status='ready'
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at""").bindparams(*binds),
                 params).mappings().all()
-            evidence_rows = session.execute(text("""SELECT s.id AS series_id,v.id AS video_id,e.id,e.timestamp_ms,e.text
+            evidence_rows = session.execute(text(f"""SELECT s.id AS series_id,v.id AS video_id,e.id,e.timestamp_ms,e.text
                 FROM series s JOIN videos v ON v.series_id=s.id AND v.deleted_at IS NULL
                 LEFT JOIN ai_summary_visual_evidence e ON e.video_id=v.id
-                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL
-                ORDER BY v.created_at,e.ordinal""").bindparams(bindparam("series", expanding=True)),
+                WHERE s.id IN :series AND s.workspace_id=:workspace AND s.deleted_at IS NULL{video_filter}
+                ORDER BY v.created_at,e.ordinal""").bindparams(*binds),
                 params).mappings().all()
         grouped: dict[str, dict[str, list[Any]]] = {
             series_id: {"header": [], "segment": [], "note": [], "card": [], "ai": [], "evidence": []}

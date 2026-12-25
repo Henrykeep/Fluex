@@ -69,6 +69,31 @@ def test_workspace_asset_batch_reads_a_constant_number_of_queries(stored_video, 
     assert _selects(statements) == []
 
 
+def test_workspace_asset_batch_can_scope_to_selected_videos(stored_video, mysql_sessions):
+    workspace, series_id, _second_series, _bare_video = _two_series(stored_video, mysql_sessions)
+    video_id = stored_video[2]
+    full = workspace.get_series_video_assets(series_id)
+    assert set(full) - {video_id}
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        scoped = workspace.get_video_assets_by_series([series_id], video_ids=[video_id])
+    finally:
+        stop()
+
+    # 只返回被选中的视频，字段与整系列读取逐字段一致，查询数仍固定 6 条。
+    assert set(scoped[series_id]) == {video_id}
+    assert scoped[series_id][video_id] == full[video_id]
+    assert len(_selects(statements)) == 6
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        assert workspace.get_video_assets_by_series([series_id], video_ids=[]) == {series_id: {}}
+    finally:
+        stop()
+    assert _selects(statements) == []
+
+
 def test_series_signatures_use_the_workspace_batch_reader(stored_video, mysql_sessions):
     workspace, series_id, second_series, _bare_video = _two_series(stored_video, mysql_sessions)
 
