@@ -11,12 +11,28 @@ from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
     INDEX_TABLE_NAME,
     _build_video_signature,
     _escape_lance_string,
+    _load_series_video_assets,
     _read_signature_file,
     _table_exists,
 )
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _indexed_video_ids_for_series(table, series_id: str) -> set[str]:
+    """一次扫描取出该系列已有索引文档的视频 id，替代逐视频 count_rows。
+
+    只投影 `metadata.video_id` 一列；过滤条件与旧逐视频探针的 series_id
+    部分一致，成员判断等价于旧行为的 `count_rows > 0`。
+    """
+    where = f"metadata.series_id = '{_escape_lance_string(series_id)}'"
+    rows = table.to_lance().to_table(filter=where, columns=["metadata.video_id"]).to_pylist()
+    return {
+        row["metadata.video_id"]
+        for row in rows
+        if isinstance(row.get("metadata.video_id"), str)
+    }
 
 
 def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str | None = None):
@@ -27,7 +43,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
     indexed_video_ids = set()
     series = None
     if series_id:
-        series = next((item for item in workspace.list_series() if item.id == series_id), None)
+        series = workspace.get_series(series_id)
         if series is None:
             raise LookupError("series not found")
     try:
@@ -43,14 +59,11 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                     index_state = "stale" if (
                         plan.revision > plan.completed_revision or profile_stale
                     ) else "ready"
-                    if series is not None:
+                    # 系列内没有任何需要索引的视频时跳过扫描（旧路径此时执行 0 次
+                    # count_rows，跳过扫描保持同样的零开销）。
+                    if series is not None and any(video.processed or video.has_transcript for video in series.videos):
                         table = lancedb.connect(str(index_dir)).open_table(INDEX_TABLE_NAME)
-                        for video in series.videos:
-                            if video.processed or video.has_transcript:
-                                where = (f"metadata.series_id = '{_escape_lance_string(series.id)}' "
-                                    f"AND metadata.video_id = '{_escape_lance_string(video.id)}'")
-                                if table.count_rows(where):
-                                    indexed_video_ids.add(video.id)
+                        indexed_video_ids = _indexed_video_ids_for_series(table, series.id)
     except (OSError, ValueError, KeyError, RuntimeError):
         LOGGER.exception("Published RAG index inspection failed")
         index_state = "failed"
@@ -58,6 +71,16 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
 
     video_states = {}
     if series is not None:
+        # 每个系列固定条数 SELECT 取回全部视频制品，避免逐视频读取签名输入；
+        # 只有确实需要比对新签名时才批量加载（索引缺失/失败或全部无需索引时不加载）。
+        assets_by_video = None
+
+        def _assets_for(video):
+            nonlocal assets_by_video
+            if assets_by_video is None:
+                assets_by_video = _load_series_video_assets(workspace, series)
+            return assets_by_video[video.id]
+
         for video in series.videos:
             if not video.processed and not video.has_transcript:
                 video_states[video.id] = "not_required"
@@ -69,7 +92,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
             prefix = f"{series_id}:{video.id}:"
             if video.id not in indexed_video_ids or not any(value.startswith(prefix) for value in stored):
                 video_states[video.id] = "missing"
-            elif profile_stale or _build_video_signature(workspace, series, video) not in stored:
+            elif profile_stale or _build_video_signature(workspace, series, video, assets=_assets_for(video)) not in stored:
                 video_states[video.id] = "stale"
             else:
                 video_states[video.id] = "ready"

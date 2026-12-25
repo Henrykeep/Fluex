@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from time import monotonic
 
 from backend.agent.context.budget import fits_context_budget
@@ -58,7 +58,7 @@ def build_video_context_node(
         if not series_id or not video_id:
             raise ValueError("video scope 缺少 series_id 或 video_id。")
 
-        summary = workspace.get_video_summary(series_id, video_id)
+        summary = workspace.get_video_summary_context(series_id, video_id)
         transcript = workspace.get_video_transcript(series_id, video_id)
         summary_item = _build_video_summary_context_item(state, summary)
         transcript_item = _build_full_transcript_context_item(transcript)
@@ -193,10 +193,13 @@ def build_understand_query_node(*, series_query_processor, workspace=None) -> Ca
             workspace=workspace,
             series_id=series_id,
         )
+        series_title = str(catalog.get("series_title") or "").strip() or _resolve_series_title(
+            workspace=workspace, series_id=series_id,
+        )
         result = series_query_processor.run(
             user_message=state["user_message"],
             series_id=series_id,
-            series_title=_resolve_series_title(workspace=workspace, series_id=series_id),
+            series_title=series_title,
             series_catalog=catalog,
             memory_messages=list(state.get("memory_messages", [])),
             debug_trace=None,
@@ -219,8 +222,9 @@ def build_prepare_series_context_node(
     """预检 series 全文上下文，只有超预算时才进入查询理解与 RAG。"""
     def prepare_series_context(state: AgentGraphState) -> AgentGraphState:
         series_id = str(state.get("series_id", "")).strip()
+        series = None
         if workspace is not None:
-            series = next((item for item in workspace.list_series() if item.id == series_id), None)
+            series = workspace.get_series(series_id)
             if series is None or not series.videos:
                 raise ValueError("此系列没有视频")
         catalog = _load_series_catalog(workspace=workspace, series_id=series_id)
@@ -233,6 +237,7 @@ def build_prepare_series_context_node(
             workspace=workspace,
             state=state,
             series_id=series_id,
+            series=series,
         )
         next_state = _initialize_series_execution_state(
             state,
@@ -640,30 +645,41 @@ def _load_series_catalog(*, workspace, series_id: str) -> dict[str, object]:
     return build_series_catalog_payload(workspace, series_id)
 
 
-def _build_full_series_context_items(*, workspace, state: AgentGraphState, series_id: str) -> list[dict[str, object]]:
+def _build_full_series_context_items(*, workspace, state: AgentGraphState, series_id: str, series=None) -> list[dict[str, object]]:
     """构造系列全部已处理视频的完整 summary / transcript 上下文。
 
     仅当每个已处理视频都具备可用 transcript 时返回候选集；否则由调用方回退
-    RAG，避免把不完整的全文上下文伪装成完整系列资料。
+    RAG，避免把不完整的全文上下文伪装成完整系列资料。调用方已读取过系列时
+    传入 `series`，避免同一 graph run 重复加载视频卡片。
     """
     if workspace is None or not series_id:
         return []
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    if series is None:
+        series = workspace.get_series(series_id)
     if series is None:
         return []
 
+    processed_video_ids = [video.id for video in series.videos if video.processed]
+    if not processed_video_ids:
+        return []
+    # SQL 工作区提供两条 SELECT 的系列批量读取，只取已处理视频；
+    # 测试替身/其他实现在缺失时退回逐视频读取。
+    reader = getattr(workspace, "get_series_summary_transcript", None)
+    batch = reader(series_id, video_ids=processed_video_ids) if callable(reader) else None
+    use_batch = isinstance(batch, Mapping)
     items: list[dict[str, object]] = []
     for video in series.videos:
         if not video.processed:
             continue
         video_state = {**state, "series_id": series_id, "video_id": video.id}
-        summary_item = _build_video_summary_context_item(
-            video_state,
-            workspace.get_video_summary(series_id, video.id),
-        )
-        transcript_item = _build_full_transcript_context_item(
-            workspace.get_video_transcript(series_id, video.id),
-        )
+        pair = batch.get(video.id) if use_batch else None
+        if pair is not None:
+            summary, transcript = pair.get("summary"), pair.get("transcript")
+        else:
+            summary = workspace.get_video_summary_context(series_id, video.id)
+            transcript = workspace.get_video_transcript(series_id, video.id)
+        summary_item = _build_video_summary_context_item(video_state, summary)
+        transcript_item = _build_full_transcript_context_item(transcript)
         if transcript_item is None:
             return []
         if summary_item is not None:
@@ -684,10 +700,7 @@ def _resolve_series_title(*, workspace, series_id: str) -> str:
     """查询系列的标题字符串；找不到时返回空串。"""
     if workspace is None or not series_id:
         return ""
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
-    if series is None:
-        return ""
-    return series.title
+    return workspace.get_series_title(series_id) or ""
 
 
 def _build_retrieval_queries(normalized_query: str, subqueries: list[str], *, max_queries: int = 5) -> list[str]:

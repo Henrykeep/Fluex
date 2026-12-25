@@ -509,15 +509,17 @@ class _CancellableProgress:
 
 
 def _raise_if_download_cancelled(reporter: ProgressReporter) -> None:
-    """把通用 reporter 取消信号转换为下载器专用异常。"""
-    if reporter.is_cancel_requested():
-        raise HuggingFaceDownloadCancelled("模型下载已取消")
+    """把通用 reporter 取消信号转换为下载器专用异常。
+
+    直接调用 raise_if_cancelled()，不再先单独 is_cancel_requested()：
+    两个接口在 SQL reporter 上各是一次数据库查询，逐 chunk 检查时省掉一半。
+    """
     try:
         reporter.raise_if_cancelled()
     except HuggingFaceDownloadCancelled:
         raise
     except RuntimeError as error:
-        if "取消" in str(error):
+        if "取消" in str(error) or reporter.is_cancel_requested():
             raise HuggingFaceDownloadCancelled("模型下载已取消") from error
         raise
 

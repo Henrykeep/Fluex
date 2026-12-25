@@ -1347,6 +1347,9 @@ class FakeVideoWorkspace:
             },
         )
 
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
+
     def get_video_transcript(self, series_id: str, video_id: str):
         return VideoTranscriptDTO(
             series_id=series_id,
@@ -1378,6 +1381,9 @@ class FakeSeriesContextWorkspace:
     def list_series(self):
         return [self._series]
 
+    def get_series(self, series_id: str):
+        return self._series if self._series.id == series_id else None
+
     def get_series_catalog(self, series_id: str):
         del series_id
         return None
@@ -1389,6 +1395,9 @@ class FakeSeriesContextWorkspace:
             title=f"Video {video_id[-1]}",
             summary={"one_sentence_summary": f"{video_id} 摘要", "chapters": []},
         )
+
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
 
     def get_video_transcript(self, series_id: str, video_id: str):
         return VideoTranscriptDTO(
@@ -1412,6 +1421,9 @@ class EmptySeriesContextWorkspace:
 
     def list_series(self):
         return [self._series]
+
+    def get_series(self, series_id: str):
+        return self._series if self._series.id == series_id else None
 
     def get_series_catalog(self, series_id: str):
         del series_id
@@ -1612,9 +1624,15 @@ class FakeCatalogWorkspace:
             )
         ]
 
+    def get_series(self, series_id: str):
+        return next((series for series in self.list_series() if series.id == series_id), None)
+
     def get_video_summary(self, series_id: str, video_id: str):
         del series_id, video_id
         return None
+
+    def get_video_summary_context(self, series_id: str, video_id: str):
+        return self.get_video_summary(series_id, video_id)
 
     def get_video_transcript(self, series_id: str, video_id: str):
         del series_id, video_id

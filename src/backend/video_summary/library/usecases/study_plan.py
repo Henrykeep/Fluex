@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from uuid import uuid4
 from typing import Any, Protocol
@@ -271,7 +272,7 @@ class GenerateStudyPlan:
         return _build_plan(kind=kind, title=title, daily_minutes=daily_minutes, videos=videos, sessions=sessions, copy=copy)
 
     async def for_video(self, series_id: str, video_id: str, *, daily_minutes: int) -> dict[str, Any] | None:
-        summary = self._workspace.get_video_summary(series_id, video_id)
+        summary = self._workspace.get_video_summary_context(series_id, video_id)
         if summary is None:
             return None
         video = _build_video(1, video_id, summary.title, summary.summary, daily_minutes)
@@ -286,12 +287,19 @@ class GenerateStudyPlan:
         return self._workspace.get_video_study_plan(series_id, video_id)
 
     async def for_series(self, series_id: str, *, daily_minutes: int) -> dict[str, Any] | None:
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
-        if series is None:
+        series = self._workspace.get_series(series_id)
+        if series is None or not series.videos:
             return None
+        # SQL 工作区按系列一次批量取回 payload-only 总结；其余实现逐视频读取。
+        reader = getattr(self._workspace, "get_series_summary_contexts", None)
+        summaries = reader(series_id) if callable(reader) else None
+        use_batch = isinstance(summaries, Mapping)
         videos: list[_Video] = []
         for video in series.videos:
-            summary = self._workspace.get_video_summary(series_id, video.id)
+            if use_batch and video.id in summaries:
+                summary = summaries[video.id]
+            else:
+                summary = self._workspace.get_video_summary_context(series_id, video.id)
             if summary is not None:
                 videos.append(_build_video(len(videos) + 1, video.id, summary.title, summary.summary, daily_minutes))
         if not any(video.pieces for video in videos):

@@ -192,6 +192,9 @@ def test_save_video_courseware_reextract_keeps_identical_slide_blobs(tmp_path: P
         def scalar(self):
             return self._scalar
 
+        def scalars(self):
+            return [row["blob_key"] for row in self._rows]
+
     class _FakeSession:
         def execute(self, stmt, params=None):
             sql = str(stmt)
@@ -204,24 +207,25 @@ def test_save_video_courseware_reextract_keeps_identical_slide_blobs(tmp_path: P
             if "SELECT content_version FROM videos" in sql:
                 return _FakeResult(scalar_val=1)
             if "SELECT v.content_version FROM videos" in sql:
-                return _FakeResult(rows=[type("Row", (), {"content_version": 1})()])
-            if "SELECT id FROM artifacts WHERE blob_key" in sql:
-                matched = [r for r in artifacts_rows if r["blob_key"] == params["key"]]
-                return _FakeResult(scalar_val=matched[0]["blob_key"] if matched else None)
+                return _FakeResult(rows=[{"content_version": 1}])
+            if "SELECT blob_key FROM artifacts WHERE blob_key IN" in sql:
+                keys = set(params["keys"])
+                return _FakeResult(rows=[r for r in artifacts_rows if r["blob_key"] in keys])
+            if "INSERT INTO artifacts" in sql:
+                artifacts_rows.extend(
+                    {
+                        "blob_key": row["key"],
+                        "sha256": row["sha"],
+                        "byte_size": row["size"],
+                        "media_type": row["type"],
+                    }
+                    for row in params
+                )
+                return _FakeResult()
             if "INSERT INTO courseware_decks" in sql:
                 committed_decks[params["video"]] = params
                 return _FakeResult()
             return _FakeResult()
-
-        def add(self, obj) -> None:
-            artifacts_rows.append(
-                {
-                    "blob_key": obj.blob_key,
-                    "sha256": obj.sha256,
-                    "byte_size": obj.byte_size,
-                    "media_type": obj.media_type,
-                }
-            )
 
     class _FakeSessions:
         @contextmanager

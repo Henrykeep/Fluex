@@ -17,6 +17,7 @@ from backend.video_summary.infrastructure.persistence.job_worker import SqlJobWo
 
 class _Repository:
     def get(self,*args,**kwargs):
+        self.get_calls += 1
         return None
     def cancel_requested(self, _claim) -> bool:
         self.cancel_checks += 1
@@ -34,7 +35,8 @@ class _Repository:
     def mark_cancelled(self, _claim, *, detail: str) -> None:
         self.cancelled_details.append(detail)
 
-    def finalize_accounting(self, _job_id, *, workspace_id: str) -> None:
+    def finalize_accounting(self, job_id, *, workspace_id: str) -> None:
+        self.finalized.append((job_id, workspace_id))
         self.accounting_workspaces.append(workspace_id)
 
     def __init__(self, *, cancelled: bool = False, cancel_on_check: int = 1) -> None:
@@ -45,6 +47,8 @@ class _Repository:
         self.cancel_checks = 0
         self.cancelled_details: list[str] = []
         self.accounting_workspaces: list[str] = []
+        self.finalized: list[tuple[str, str]] = []
+        self.get_calls = 0
 
 
 class JobWorkerContractTests(unittest.IsolatedAsyncioTestCase):
@@ -95,6 +99,49 @@ class JobWorkerContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repository.failed, [])
         self.assertEqual(repository.accounting_workspaces, ["workspace"])
         self.assertEqual(resolved_workspaces, ["workspace"])
+
+    async def test_completion_finalizes_parent_from_claim_without_rereading_snapshot(self) -> None:
+        async def handler(_claim, _reporter) -> None:
+            return None
+
+        repository = _Repository()
+        worker = SqlJobWorker(
+            repository=repository,
+            get_execution_services=lambda _ws: make_workspace_services(job_operation_handlers={"custom": handler}),
+            options=WorkerOptions(worker_id="worker", operation_filter=frozenset({"custom"})),
+        )
+        claim = ClaimedJob(
+            id="child-job", workspace_id="workspace", resource_type="video", resource_id="video",
+            operation="custom", request_payload={}, attempt_no=1, worker_id="worker", lease_token="token",
+            lease_expires_at=datetime.now(timezone.utc), parent_job_id="parent-job",
+        )
+
+        await worker._execute(claim)
+
+        # 父任务标识来自领取结果，收尾不再为了读它多查一次任务快照。
+        self.assertEqual(repository.finalized, [("child-job", "workspace"), ("parent-job", "workspace")])
+        self.assertEqual(repository.get_calls, 0)
+
+    async def test_completion_skips_parent_finalize_for_top_level_job(self) -> None:
+        async def handler(_claim, _reporter) -> None:
+            return None
+
+        repository = _Repository()
+        worker = SqlJobWorker(
+            repository=repository,
+            get_execution_services=lambda _ws: make_workspace_services(job_operation_handlers={"custom": handler}),
+            options=WorkerOptions(worker_id="worker", operation_filter=frozenset({"custom"})),
+        )
+        claim = ClaimedJob(
+            id="job", workspace_id="workspace", resource_type="video", resource_id="video",
+            operation="custom", request_payload={}, attempt_no=1, worker_id="worker", lease_token="token",
+            lease_expires_at=datetime.now(timezone.utc),
+        )
+
+        await worker._execute(claim)
+
+        self.assertEqual(repository.finalized, [("job", "workspace")])
+        self.assertEqual(repository.get_calls, 0)
 
     async def test_custom_handler_exception_becomes_cancelled_when_job_was_cancelled(self) -> None:
         repository = _Repository(cancelled=True, cancel_on_check=2)
@@ -320,3 +367,29 @@ def test_series_batch_execution_scope_does_not_pin_child_video_versions() -> Non
         scope = _claim.get()
         assert scope is not None
         assert scope.input_versions == {"video-1": 0}
+
+
+class _MaintenanceRepository:
+    def __init__(self):
+        self.accounting_retries = 0
+        self.recoveries = 0
+
+    def retry_accounting(self):
+        self.accounting_retries += 1
+
+    def recover_expired_leases(self):
+        self.recoveries += 1
+
+
+def test_maintenance_tick_recovers_expired_leases_before_callbacks():
+    repository = _MaintenanceRepository()
+    maintained = []
+    worker = SqlJobWorker(
+        repository=repository,
+        get_execution_services=lambda _: make_workspace_services(),
+        options=WorkerOptions(worker_id="maintenance-tick"),
+        maintenance=lambda: maintained.append(True),
+    )
+    worker._maintenance_tick()
+    assert (repository.accounting_retries, repository.recoveries) == (1, 1)
+    assert maintained == [True]

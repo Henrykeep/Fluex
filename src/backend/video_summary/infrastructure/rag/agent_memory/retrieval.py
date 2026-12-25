@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 import hashlib
@@ -40,6 +41,7 @@ from backend.video_summary.infrastructure.config.settings import (
 )
 from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import build_fastembed_embedding
 from backend.video_summary.infrastructure.rag.rag_models import fastembed_model_roots, find_local_fastembed_model
+from backend.video_summary.library.models import LibrarySeriesDTO
 from backend.video_summary.library.ports import VideoLibraryReader
 
 INDEX_SCHEMA_VERSION = 7
@@ -143,6 +145,7 @@ class SeriesRetrievalService:
         self._reranker = reranker
         self._rerank_enabled_override = rerank_enabled
         self._index: VectorStoreIndex | None = None
+        self._loaded_index_location: str | None = None
         self._series_signatures: SeriesSignatureMap | None = None
         self._index_lock = RLock()
 
@@ -150,6 +153,7 @@ class SeriesRetrievalService:
         """丢弃内存中的索引与 signature 缓存，迫使下一次访问重新构建/加载。"""
         with self._index_lock:
             self._index = None
+            self._loaded_index_location = None
             self._series_signatures = None
 
     def refresh(self) -> None:
@@ -160,6 +164,7 @@ class SeriesRetrievalService:
         """全量重建工作区级 RAG 索引（清空 LanceDB 表并按当前工作区内容重新写入）。"""
         with self._index_lock:
             self._index = None
+            self._loaded_index_location = None
             self._series_signatures = None
             self._rebuild_index()
 
@@ -167,29 +172,33 @@ class SeriesRetrievalService:
         """重建指定系列的索引行（不影响其他系列）。
 
         若目标表尚未创建则用 `overwrite` 模式写入；否则先按 series 删除
-        再以 `append` 模式补回。最终刷新该系列的 signature 并触发缓存失效。
+        再以 `append` 模式补回。签名与文档在同一次制品读取中生成，最终刷新
+        该系列的 signature 并触发缓存失效。
 
         Args:
             series_id: 目标系列 ID。
         """
         with self._index_lock:
+            series = self._workspace.get_series(series_id)
+            signature, documents = (
+                _series_signature_and_documents(self._workspace, series) if series is not None else ((), [])
+            )
             if not _table_exists(self._db_uri, INDEX_TABLE_NAME):
-                documents = _build_documents_for_series(self._workspace, series_id=series_id)
                 if documents:
                     self._write_documents(documents, mode="overwrite")
-                self._write_series_signature(series_id)
+                self._store_series_signature(series_id, signature)
                 self.invalidate()
                 return
             reuse = self._existing_vectors(_series_rows_where(series_id))
             self._delete_series_rows(series_id=series_id)
-            documents = _build_documents_for_series(self._workspace, series_id=series_id)
             if documents:
                 self._append_documents(documents, reuse=reuse)
-            self._write_series_signature(series_id)
+            self._store_series_signature(series_id, signature)
             self.invalidate()
 
     def refresh_incremental(self, source_dir: Path, changes, *, progress=None, check_cancelled=None) -> None:
         """Clone the published snapshot and embed only changed video content."""
+        changes = list(changes)
         with self._index_lock:
             source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
             if source_profile != self._embedding_profile or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
@@ -202,23 +211,83 @@ class SeriesRetrievalService:
             source = lancedb.connect(str(source_dir)).open_table(INDEX_TABLE_NAME)
             lancedb.connect(self._db_uri).clone_table(INDEX_TABLE_NAME, source.to_lance().uri)
             copyfile(source_dir / "embedding-profile.json", Path(self._db_uri) / "embedding-profile.json")
-            current_series = {series.id: series for series in self._workspace.list_series()}
+            loaded_series: dict[str, LibrarySeriesDTO | None] = {}
+            whole_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
+            scoped_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
+
+            def load_series(series_id: str) -> LibrarySeriesDTO | None:
+                """只加载本次变更涉及的系列，同一系列的多次变更复用同一次读取。"""
+                if series_id not in loaded_series:
+                    loaded_series[series_id] = self._workspace.get_series(series_id)
+                return loaded_series[series_id]
+
+            # 预取消任务不读取任何系列或制品。
+            if check_cancelled is not None:
+                check_cancelled()
+            # refresh_series 取整系列制品；upsert 只取本次变更的视频，避免整系列放大。
+            whole_series: dict[str, LibrarySeriesDTO] = {}
+            scoped_videos: dict[str, set[str]] = {}
+            for change in changes:
+                if change["action"] == "refresh_series":
+                    touched = load_series(change["series_id"])
+                    if touched is not None:
+                        whole_series[touched.id] = touched
+                elif change["action"] == "upsert_video":
+                    touched = load_series(change["series_id"])
+                    if touched is not None:
+                        scoped_videos.setdefault(touched.id, set()).add(change["video_id"])
+            for series_id in whole_series:
+                scoped_videos.pop(series_id, None)
+            whole_batch = (
+                _workspace_asset_batch(self._workspace, list(whole_series.values()))
+                if whole_series else None
+            )
+            scoped_batch = (
+                _workspace_asset_batch(self._workspace,
+                    [loaded_series[series_id] for series_id in scoped_videos],
+                    video_ids=sorted({video_id for ids in scoped_videos.values() for video_id in ids}))
+                if scoped_videos else None
+            )
+
+            def whole_assets_for(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
+                """整系列批量制品切分并缓存；无批量能力时返回 `None`，调用方逐视频回退。"""
+                if series.id not in whole_assets_cache:
+                    whole_assets_cache[series.id] = (
+                        _series_assets_from_batch(series, whole_batch) if whole_batch is not None else None)
+                return whole_assets_cache[series.id]
+
+            def scoped_assets_for(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
+                """本次变更视频的批量制品切分并缓存；未变更视频不装配、不读取。"""
+                if series.id not in scoped_assets_cache:
+                    video_ids = [video.id for video in series.videos if video.id in scoped_videos.get(series.id, ())]
+                    scoped_assets_cache[series.id] = (
+                        _video_assets_from_batch(series.id, video_ids, scoped_batch)
+                        if scoped_batch is not None else None)
+                return scoped_assets_cache[series.id]
+
             for completed, change in enumerate(changes, start=1):
                 if check_cancelled is not None:
                     check_cancelled()
                 action, series_id = change["action"], change["series_id"]
-                series = current_series.get(series_id)
                 documents = []
                 reuse: dict[str, list[float]] = {}
                 if action in {"upsert_video", "delete_video"}:
                     video_id = change["video_id"]
+                    series = load_series(series_id) if action == "upsert_video" else None
                     video = next((item for item in series.videos if item.id == video_id), None) if series else None
-                    signature = _build_video_signature(self._workspace, series, video) if video and action == "upsert_video" else None
+                    assets = None
+                    if video and action == "upsert_video":
+                        batch_assets = scoped_assets_for(series)
+                        assets = batch_assets.get(video_id) if batch_assets is not None else None
+                        if assets is None:
+                            assets = _load_video_assets(self._workspace, series_id, video_id)
+                    signature = _build_video_signature(self._workspace, series, video, assets=assets) if assets is not None else None
                     if signature is None or signature not in signatures.get(series_id, ()):
                         reuse = self._existing_vectors(_video_rows_where(series_id, video_id)) if signature is not None else {}
                         self._delete_video_rows(series_id=series_id, video_id=video_id)
-                        if signature is not None:
-                            documents = _build_documents_for_video(self._workspace, series_id=series_id, video_id=video_id)
+                        if assets is not None:
+                            documents = _build_documents_for_video(
+                                self._workspace, series_id=series_id, video_id=video_id, assets=assets)
                     entries = [item for item in signatures.get(series_id, ()) if not item.startswith(f"{series_id}:{video_id}:")]
                     if signature is not None:
                         entries.append(signature)
@@ -227,12 +296,16 @@ class SeriesRetrievalService:
                     else:
                         signatures.pop(series_id, None)
                 elif action in {"refresh_series", "delete_series"}:
-                    signature = _build_series_signature(self._workspace, series_id) if action == "refresh_series" else ()
+                    target_series = load_series(series_id) if action == "refresh_series" else None
+                    signature, documents = (
+                        _series_signature_and_documents(self._workspace, target_series,
+                            assets_by_video=whole_assets_for(target_series))
+                        if target_series is not None else ((), [])
+                    )
                     reuse = self._existing_vectors(_series_rows_where(series_id)) if signature else {}
                     self._delete_series_rows(series_id=series_id)
                     if signature:
                         signatures[series_id] = signature
-                        documents = _build_documents_for_series(self._workspace, series_id=series_id)
                     else:
                         signatures.pop(series_id, None)
                 else:
@@ -360,11 +433,18 @@ class SeriesRetrievalService:
                 ),
             )
             nodes = retriever.retrieve(query)
-        active_resources = {series.id: {video.id for video in series.videos} for series in self._workspace.list_series()}
+        active_video_ids: dict[object, set[str]] = {}
+        transcripts = _prefetch_transcript_hits(self._workspace, series_id, nodes) if expand_context else {}
         hits: list[dict[str, object]] = []
         for item in nodes:
             metadata = dict(getattr(item.node, "metadata", {}) or {})
-            if metadata.get("video_id") not in active_resources.get(metadata.get("series_id"), set()):
+            metadata_series_id = metadata.get("series_id")
+            if metadata_series_id not in active_video_ids:
+                active_video_ids[metadata_series_id] = (
+                    self._workspace.list_active_video_ids(metadata_series_id)
+                    if isinstance(metadata_series_id, str) else set()
+                )
+            if metadata.get("video_id") not in active_video_ids[metadata_series_id]:
                 continue
             hit = {
                 "doc_id": str(metadata.get("doc_id", "")),
@@ -381,10 +461,10 @@ class SeriesRetrievalService:
                 "snippet": item.node.get_content(),
             }
             if hit["source_type"] == "transcript_chunk" and expand_context:
+                if hit["video_id"] not in transcripts:
+                    transcripts[hit["video_id"]] = self._workspace.get_video_transcript(series_id, hit["video_id"])
                 hit = _expand_transcript_hit(
-                    workspace=self._workspace,
-                    series_id=series_id,
-                    video_id=hit["video_id"],
+                    transcript=transcripts[hit["video_id"]],
                     hit=hit,
                     context_window_seconds=context_window_seconds,
                 )
@@ -446,7 +526,12 @@ class SeriesRetrievalService:
             if location is None:
                 self._schedule_refresh()
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
-            self._db_uri = str(location)
+            location = str(location)
+            # 已发布的 generation 目录是不可变快照：同一 generation 内直接复用内存中
+            # 的索引包装，避免每次检索都重新打开 LanceDB 表并重读 profile/签名文件。
+            if self._index is not None and self._loaded_index_location == location:
+                return self._index
+            self._db_uri = location
             profile_path = Path(self._db_uri) / "embedding-profile.json"
             if not profile_path.exists() or json.loads(profile_path.read_text(encoding="utf-8")) != self._embedding_profile:
                 self._schedule_refresh()
@@ -456,6 +541,7 @@ class SeriesRetrievalService:
                 self._schedule_refresh()
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
             self._index = loaded
+            self._loaded_index_location = location
             self._series_signatures = _read_signature_file(self._db_uri, INDEX_TABLE_NAME) or {}
             return loaded
         """保证检索时可拿到一个已加载索引；若 signature 过陈旧则异步刷新该系列。
@@ -485,8 +571,8 @@ class SeriesRetrievalService:
 
     def _rebuild_index(self) -> VectorStoreIndex:
         """以 `overwrite` 模式重建 LanceDB 表并生成新的签名快照。"""
-        signatures = _build_series_signatures(self._workspace)
-        self._index = self._write_documents(_build_documents(self._workspace), mode="overwrite")
+        signatures, documents = _build_signatures_and_documents(self._workspace)
+        self._index = self._write_documents(documents, mode="overwrite")
         self._series_signatures = signatures
         _write_signature_file(self._db_uri, INDEX_TABLE_NAME, signatures)
         profile_path = Path(self._db_uri) / "embedding-profile.json"
@@ -582,12 +668,11 @@ class SeriesRetrievalService:
             signatures.pop(series_id, None)
         _write_signature_file(self._db_uri, INDEX_TABLE_NAME, signatures)
 
-    def _write_series_signature(self, series_id: str) -> None:
-        """按当前工作区内容刷新指定系列的 signature（不改动缓存）。"""
+    def _store_series_signature(self, series_id: str, signature: SeriesSignature) -> None:
+        """把已计算好的系列 signature 写入签名文件（空签名表示系列已不可见）。"""
         signatures = _read_signature_file(self._db_uri, INDEX_TABLE_NAME) or {}
-        current_signature = _build_series_signature(self._workspace, series_id)
-        if current_signature:
-            signatures[series_id] = current_signature
+        if signature:
+            signatures[series_id] = signature
         else:
             signatures.pop(series_id, None)
         _write_signature_file(self._db_uri, INDEX_TABLE_NAME, signatures)
@@ -716,7 +801,7 @@ class MetaStateReader:
                 "notes": _serialize_tool_state(tools.notes),
                 "preview": _serialize_tool_state(tools.preview),
             }
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             return {
                 "scope_type": scope_type,
@@ -868,11 +953,142 @@ def _build_source_family_filters(
     return []
 
 
+@dataclass(frozen=True)
+class _VideoAssets:
+    """一次读取的视频检索制品，供签名计算与文档构建共用。"""
+
+    summary: object
+    transcript: object
+    notes: object
+    knowledge_cards: object
+    visual_evidence: object
+    ai_summary: object
+    ai_summary_visual_evidence: object
+
+
+def _load_video_assets(workspace: VideoLibraryReader, series_id: str, video_id: str) -> _VideoAssets:
+    """按签名与文档共用的固定顺序读取一个视频的全部检索制品。"""
+    return _VideoAssets(
+        summary=workspace.get_video_summary(series_id, video_id),
+        transcript=workspace.get_video_transcript(series_id, video_id),
+        notes=workspace.get_video_notes(series_id, video_id),
+        knowledge_cards=workspace.get_video_knowledge_cards(series_id, video_id),
+        visual_evidence=_get_visual_evidence(workspace, series_id, video_id),
+        ai_summary=_get_ai_summary(workspace, series_id, video_id),
+        ai_summary_visual_evidence=_get_ai_summary_visual_evidence(workspace, series_id, video_id),
+    )
+
+
+_EMPTY_VIDEO_ASSETS: dict[str, object] = {
+    "summary": None,
+    "transcript": None,
+    "notes": None,
+    "knowledge_cards": None,
+    "visual_evidence": None,
+    "ai_summary": None,
+    "ai_summary_visual_evidence": None,
+}
+
+
+def _load_series_video_assets(workspace: VideoLibraryReader, series) -> dict[str, _VideoAssets]:
+    """一次取回一个系列每个视频的检索制品，优先使用批量读取能力。
+
+    SQL 实现提供 `get_series_video_assets`（每个系列固定条数 SELECT），
+    测试替身没有该能力时退回逐视频读取，返回的 DTO 与逐视频路径一致。
+    返回值不是映射（Mock 替身的自动属性等）同样按"无批量能力"处理；
+    批量结果里缺席的视频按"全无制品"补全——SQL 实现覆盖全部可见视频，
+    缺席只可能出现在测试替身上。
+    """
+    reader = getattr(workspace, "get_series_video_assets", None)
+    batch = reader(series.id) if reader is not None else None
+    if not isinstance(batch, Mapping):
+        return {video.id: _load_video_assets(workspace, series.id, video.id) for video in series.videos}
+    return {
+        video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(batch.get(video.id) or {})})
+        for video in series.videos
+    }
+
+
+def _prefetch_transcript_hits(workspace: VideoLibraryReader, series_id: str, nodes) -> dict[str, object]:
+    """一次批量取回转写命中所属视频的整份转写；缺批量能力时返回空映射。
+
+    返回映射覆盖本轮全部 transcript_chunk 命中的视频（同一视频只请求
+    一次）；映射缺席的视频由调用方按命中逐视频读取，批量能力缺失或返回
+    非映射时整段退回逐视频读取。命中只涉及一个视频时不批量：批量读取
+    header+分片仍是 2 条 SELECT（且顺带读 summary payload），逐视频路径
+    只需 1 条，交给调用方的懒回退更省。
+    """
+    video_ids: list[str] = []
+    for item in nodes:
+        metadata = dict(getattr(item.node, "metadata", {}) or {})
+        if metadata.get("source_type") != "transcript_chunk":
+            continue
+        video_id = metadata.get("video_id")
+        if isinstance(video_id, str) and video_id and video_id not in video_ids:
+            video_ids.append(video_id)
+    if len(video_ids) < 2:
+        return {}
+    reader = getattr(workspace, "get_series_summary_transcript", None)
+    batch = reader(series_id, video_ids=video_ids) if callable(reader) else None
+    if not isinstance(batch, Mapping):
+        return {}
+    return {
+        video_id: pair["transcript"]
+        for video_id, pair in batch.items()
+        if isinstance(pair, Mapping) and "transcript" in pair
+    }
+
+
+def _workspace_asset_batch(workspace: VideoLibraryReader, series_items, *, video_ids=None) -> object:
+    """一次取回检索制品映射；提供 `video_ids` 时只取这些视频。无批量能力时返回 `None`。"""
+    reader = getattr(workspace, "get_video_assets_by_series", None)
+    if not callable(reader):
+        return None
+    series_ids = [series.id for series in series_items]
+    batch = reader(series_ids, video_ids=video_ids) if video_ids is not None else reader(series_ids)
+    return batch if isinstance(batch, Mapping) else None
+
+
+def _series_assets_from_batch(series, batch) -> dict[str, _VideoAssets] | None:
+    """把工作区批量映射中的一个系列转换为逐视频 `_VideoAssets`；缺席时返回 `None`。"""
+    series_assets = batch.get(series.id)
+    if not isinstance(series_assets, Mapping):
+        return None
+    return {
+        video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video.id) or {})})
+        for video in series.videos
+    }
+
+
+def _video_assets_from_batch(series_id: str, video_ids, batch) -> dict[str, _VideoAssets] | None:
+    """只把指定视频装配为 `_VideoAssets`；系列在批量映射中缺席时返回 `None`。"""
+    series_assets = batch.get(series_id)
+    if not isinstance(series_assets, Mapping):
+        return None
+    return {
+        video_id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video_id) or {})})
+        for video_id in video_ids
+    }
+
+
 def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMap:
-    """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。"""
+    """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。
+
+    SQL 工作区提供 `get_video_assets_by_series` 时，整个工作区的制品固定
+    6 条 SELECT 取回，不再每个系列各读一遍；缺批量能力时逐系列回退。
+    """
+    series_items = workspace.list_series()
+    batch = _workspace_asset_batch(workspace, series_items)
+    if batch is None:
+        return {series.id: _series_signature(workspace, series) for series in series_items}
     signatures: SeriesSignatureMap = {}
-    for series in workspace.list_series():
-        signatures[series.id] = _build_series_signature(workspace, series.id)
+    for series in series_items:
+        assets_by_video = _series_assets_from_batch(series, batch)
+        signatures[series.id] = (
+            _series_signature(workspace, series, assets_by_video=assets_by_video)
+            if assets_by_video is not None
+            else _series_signature(workspace, series)
+        )
     return signatures
 
 
@@ -881,21 +1097,38 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
 
     系列不存在时返回空元组，便于"系列已被删除"这种边界情况。
     """
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return ()
-    return tuple(sorted(_build_video_signature(workspace, series, video) for video in series.videos))
+    return _series_signature(workspace, series)
 
 
-def _build_video_signature(workspace: VideoLibraryReader, series, video) -> str:
+def _series_signature(workspace: VideoLibraryReader, series, *, assets_by_video=None) -> SeriesSignature:
+    """用已加载的 series 生成签名，供全量与单系列路径复用。"""
+    if assets_by_video is None:
+        assets_by_video = _load_series_video_assets(workspace, series)
+    return tuple(sorted(
+        _build_video_signature(workspace, series, video, assets=assets_by_video[video.id])
+        for video in series.videos
+    ))
+
+
+def _build_video_signature(
+    workspace: VideoLibraryReader,
+    series,
+    video,
+    *,
+    assets: _VideoAssets | None = None,
+) -> str:
+    loaded = assets if assets is not None else _load_video_assets(workspace, series.id, video.id)
     artifacts = (
-        workspace.get_video_summary(series.id, video.id),
-        workspace.get_video_transcript(series.id, video.id),
-        workspace.get_video_notes(series.id, video.id),
-        workspace.get_video_knowledge_cards(series.id, video.id),
-        _get_visual_evidence(workspace, series.id, video.id),
-        _get_ai_summary(workspace, series.id, video.id),
-        _get_ai_summary_visual_evidence(workspace, series.id, video.id),
+        loaded.summary,
+        loaded.transcript,
+        loaded.notes,
+        loaded.knowledge_cards,
+        loaded.visual_evidence,
+        loaded.ai_summary,
+        loaded.ai_summary_visual_evidence,
         (series.title, video.title),
     )
     return f"{series.id}:{video.id}:{video.status}:{int(video.processed)}:" + ":".join(
@@ -933,9 +1166,12 @@ def _artifact_fingerprint(value: object) -> str:
 
 def _build_documents(workspace: VideoLibraryReader) -> list[RetrievalDocument]:
     """遍历工作区所有系列，把每条视频的制品汇总成待索引文档列表（用于全量重建）。"""
+    series_items = workspace.list_series()
+    batch = _workspace_asset_batch(workspace, series_items)
     documents: list[RetrievalDocument] = []
-    for series in workspace.list_series():
-        documents.extend(_build_documents_for_series(workspace, series_id=series.id))
+    for series in series_items:
+        documents.extend(_documents_for_series(workspace, series,
+            assets_by_video=_series_assets_from_batch(series, batch) if batch is not None else None))
     return documents
 
 
@@ -945,12 +1181,24 @@ def _build_documents_for_series(
     series_id: str,
 ) -> list[RetrievalDocument]:
     """为单个系列下的所有视频构建检索文档；系列不存在时返回空列表。"""
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         return []
+    return _documents_for_series(workspace, series)
+
+
+def _documents_for_series(workspace: VideoLibraryReader, series, *, assets_by_video=None) -> list[RetrievalDocument]:
+    """用已加载的 series 构建检索文档，供全量与单系列路径复用。
+
+    `assets_by_video` 由调用方批量读取时直接复用，否则逐视频读取。
+    """
     documents: list[RetrievalDocument] = []
     for video in series.videos:
-        documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id))
+        if assets_by_video is None:
+            documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id))
+        else:
+            documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id,
+                assets=assets_by_video.get(video.id)))
     return documents
 
 
@@ -959,17 +1207,62 @@ def _build_documents_for_video(
     *,
     series_id: str,
     video_id: str,
+    assets: _VideoAssets | None = None,
 ) -> list[RetrievalDocument]:
-    """为单个视频读取四类制品并交给 `_build_documents_for_assets` 合成文档。"""
+    """为单个视频读取四类制品并交给 `_build_documents_for_assets` 合成文档。
+
+    `assets` 由调用方预先加载时直接复用，避免与签名计算重复读取同一批制品。
+    """
+    loaded = assets if assets is not None else _load_video_assets(workspace, series_id, video_id)
     return _build_documents_for_assets(
-        summary=workspace.get_video_summary(series_id, video_id),
-        ai_summary=_get_ai_summary(workspace, series_id, video_id),
-        transcript=workspace.get_video_transcript(series_id, video_id),
-        notes=workspace.get_video_notes(series_id, video_id),
-        knowledge_cards=workspace.get_video_knowledge_cards(series_id, video_id),
-        visual_evidence=_get_visual_evidence(workspace, series_id, video_id),
-        ai_summary_visual_evidence=_get_ai_summary_visual_evidence(workspace, series_id, video_id),
+        summary=loaded.summary,
+        ai_summary=loaded.ai_summary,
+        transcript=loaded.transcript,
+        notes=loaded.notes,
+        knowledge_cards=loaded.knowledge_cards,
+        visual_evidence=loaded.visual_evidence,
+        ai_summary_visual_evidence=loaded.ai_summary_visual_evidence,
     )
+
+
+def _build_signatures_and_documents(
+    workspace: VideoLibraryReader,
+) -> tuple[SeriesSignatureMap, list[RetrievalDocument]]:
+    """一次遍历同时产出系列签名与检索文档，每个视频的制品只读取一次。
+
+    SQL 工作区提供 `get_video_assets_by_series` 时，整个工作区的制品固定
+    6 条 SELECT 取回；缺批量能力时逐系列回退。
+    """
+    series_items = workspace.list_series()
+    batch = _workspace_asset_batch(workspace, series_items)
+    signatures: SeriesSignatureMap = {}
+    documents: list[RetrievalDocument] = []
+    for series in series_items:
+        signature, series_documents = _series_signature_and_documents(workspace, series,
+            assets_by_video=_series_assets_from_batch(series, batch) if batch is not None else None)
+        signatures[series.id] = signature
+        documents.extend(series_documents)
+    return signatures, documents
+
+
+def _series_signature_and_documents(
+    workspace: VideoLibraryReader,
+    series,
+    *,
+    assets_by_video=None,
+) -> tuple[SeriesSignature, list[RetrievalDocument]]:
+    """用已加载的 series 同时生成签名与文档，共享每个视频的制品读取。"""
+    if assets_by_video is None:
+        assets_by_video = _load_series_video_assets(workspace, series)
+    parts: list[str] = []
+    documents: list[RetrievalDocument] = []
+    for video in series.videos:
+        assets = assets_by_video[video.id]
+        parts.append(_build_video_signature(workspace, series, video, assets=assets))
+        documents.extend(
+            _build_documents_for_video(workspace, series_id=series.id, video_id=video.id, assets=assets)
+        )
+    return tuple(sorted(parts)), documents
 
 
 def _build_documents_for_assets(
@@ -1427,18 +1720,15 @@ def _read_signature_file(
 
 def _expand_transcript_hit(
     *,
-    workspace: VideoLibraryReader,
-    series_id: str,
-    video_id: str,
+    transcript: object,
     hit: dict[str, object],
     context_window_seconds: int,
 ) -> dict[str, object]:
     """对转写命中按 `context_window_seconds` 前后扩展，输出更完整的文本片段。
 
-    若命中缺少起止时间或转写读取失败，则原样返回 `hit`；
-    若窗口内没有任何分片，也保持原 hit 不变。
+    转写由调用方按视频取一次并传入；若命中缺少起止时间或转写缺失，
+    则原样返回 `hit`；若窗口内没有任何分片，也保持原 hit 不变。
     """
-    transcript = workspace.get_video_transcript(series_id, video_id)
     if transcript is None:
         return hit
     start = float(hit.get("start_seconds") or 0.0) - context_window_seconds

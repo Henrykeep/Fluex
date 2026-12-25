@@ -496,3 +496,22 @@ class VideoWorkspaceToolsDTO:
     ai_summary: WorkspaceToolDTO | None = None
     study_plan: WorkspaceToolDTO | None = None
     courseware: WorkspaceToolDTO | None = None
+
+
+@dataclass(frozen=True)
+class AgentVideoContextDTO:
+    """Agent 视频会话所需的元数据与工具状态，一次查询取回。
+
+    Attributes:
+        workspace_title: 工作区标题。
+        series_title: 系列标题。
+        video_title: 视频标题；视频不可见时为 `None`。
+        chapter_titles: 总结里的章节标题（保持原有过滤与顺序）。
+        tools: 视频工具栏状态；视频不可见时为 `None`。
+    """
+
+    workspace_title: str
+    series_title: str
+    video_title: str | None
+    chapter_titles: list[str]
+    tools: VideoWorkspaceToolsDTO | None

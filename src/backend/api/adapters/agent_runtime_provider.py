@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from backend.core.preferences import preference_cache_key
 from backend.video_summary.infrastructure.config.user_preferences import load_effective_settings
@@ -28,6 +29,20 @@ from backend.video_summary.library.ports import VideoLibraryReader
 from backend.video_summary.tool_executor import RegistryAgentToolExecutor
 from backend.video_summary.tools.notes import execute_open_notes
 from backend.video_summary.tools.video import execute_video_seek
+
+
+# Series-scoped index health hashes every video's artifacts. The frontend polls
+# it every few seconds; revision/generation keys invalidate on real content
+# changes, so the TTL only bounds staleness from out-of-band database/blob edits.
+INDEX_HEALTH_CACHE_TTL_SECONDS = 30.0
+
+
+def _copy_index_health(health: dict) -> dict:
+    """Return a read-only-safe copy so callers cannot corrupt the cached entry."""
+    copied = {**health}
+    if "video_states" in copied:
+        copied["video_states"] = dict(copied["video_states"])
+    return copied
 
 
 class LazyAgentRuntimeProvider:
@@ -59,6 +74,8 @@ class LazyAgentRuntimeProvider:
         self._cached_agent_graph_service: AgentGraphService | None = None
         self._cached_context_budget_service: AgentContextBudgetService | None = None
         self._cached_retrieval_service: SeriesRetrievalService | None = None
+        self._cached_index_health: tuple[tuple, float, dict] | None = None
+        self._index_health_epoch = 0
 
     def get_agent_graph_service(self) -> AgentGraphService:
         with self._lock:
@@ -149,15 +166,32 @@ class LazyAgentRuntimeProvider:
 
     def invalidate_workspace_indexes(self) -> None:
         with self._lock:
+            self._index_health_epoch += 1
+            self._cached_index_health = None
             if self._cached_retrieval_service is not None:
                 self._cached_retrieval_service.invalidate()
 
     def inspect_workspace_indexes(self, plan, series_id: str | None = None):
         from backend.video_summary.infrastructure.rag.agent_memory.index_health import inspect_index_health
         from backend.video_summary.infrastructure.rag.agent_memory.retrieval import build_embedding_profile
+        cache_key = (series_id, plan.revision, plan.completed_revision, plan.generation)
+        now = time.monotonic()
+        with self._lock:
+            # Capture the epoch with the cache probe: an invalidation that lands
+            # while the (slow) inspection runs must not be overwritten by the
+            # pre-invalidation snapshot when it finishes.
+            epoch = self._index_health_epoch
+            cached = self._cached_index_health
+            if cached is not None and cached[0] == cache_key and now - cached[1] < INDEX_HEALTH_CACHE_TTL_SECONDS:
+                return _copy_index_health(cached[2])
         settings = load_settings(self._root_dir / "config" / "settings.toml", self._root_dir).agent_retrieval
-        return inspect_index_health(workspace=self._workspace, plan=plan, series_id=series_id,
+        health = inspect_index_health(workspace=self._workspace, plan=plan, series_id=series_id,
             embedding_profile=build_embedding_profile(settings))
+        if health.get("index_state") != "failed":
+            with self._lock:
+                if self._index_health_epoch == epoch:
+                    self._cached_index_health = (cache_key, time.monotonic(), health)
+        return _copy_index_health(health)
 
     def refresh_workspace_indexes(self, target_dir: Path | None = None, *, source_dir: Path | None = None,
         changes=(), progress=None, check_cancelled=None) -> None:

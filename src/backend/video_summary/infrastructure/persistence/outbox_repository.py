@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, literal_column, select, tuple_, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.models import OutboxEvent
@@ -63,24 +63,30 @@ class SqlOutboxRepository:
         if (workspace_id is not None and not workspace_id.strip()) or not worker_id.strip() or lease_seconds < 1 or max_attempts < 1 or limit < 1:
             raise ValueError("workspace_id, worker_id, and positive lease_seconds, max_attempts, and limit are required.")
         with self._sessions.begin() as session:
-            now = _database_now(session)
-            expired_before = now - timedelta(seconds=lease_seconds)
-            events = session.scalars(
-                select(OutboxEvent)
+            # 领取语句内嵌数据库时钟：可用时间与租约过期判断共用同一语句的 now()，
+            # 空闲轮询由 2 条语句（单独取时钟 + 领取）降为 1 条。
+            rows = session.execute(
+                select(OutboxEvent, func.now())
                 .where(
                     (OutboxEvent.workspace_id == workspace_id) if workspace_id is not None else True,
                     OutboxEvent.delivered_at.is_(None),
                     OutboxEvent.dead_lettered_at.is_(None),
                     OutboxEvent.attempt_count < max_attempts,
-                    OutboxEvent.available_at <= now,
-                    (OutboxEvent.claimed_at.is_(None) | (OutboxEvent.claimed_at < expired_before)),
+                    OutboxEvent.available_at <= func.now(),
+                    (
+                        OutboxEvent.claimed_at.is_(None)
+                        | (
+                            OutboxEvent.claimed_at
+                            < func.timestampadd(literal_column("SECOND"), -lease_seconds, func.now())
+                        )
+                    ),
                 )
                 .order_by(OutboxEvent.occurred_at, OutboxEvent.id)
                 .with_for_update(skip_locked=True)
                 .limit(limit)
             ).all()
             claimed: list[ClaimedOutboxEvent] = []
-            for event in events:
+            for event, now in rows:
                 token = secrets.token_urlsafe(32)
                 event.claimed_at = now
                 event.claim_token = token
@@ -99,17 +105,26 @@ class SqlOutboxRepository:
             return claimed
 
     def confirm_delivered(self, event: ClaimedOutboxEvent) -> None:
+        self.confirm_delivered_batch([event])
+
+    def confirm_delivered_batch(self, events: list[ClaimedOutboxEvent]) -> None:
+        # 条件更新同时完成租约校验与状态写入，省去先读后写与单独的时钟查询；
+        # 同一批领取的事件合并成一条 UPDATE，任一租约失效则整批回滚等待重投。
+        if not events:
+            return
         with self._sessions.begin() as session:
-            row = session.scalar(
-                select(OutboxEvent)
-                .where(OutboxEvent.id == event.id, OutboxEvent.claim_token == event.claim_token)
-                .with_for_update()
-            )
-            if row is None or row.delivered_at is not None:
+            changed = session.execute(
+                update(OutboxEvent)
+                .where(
+                    tuple_(OutboxEvent.id, OutboxEvent.claim_token).in_(
+                        [(event.id, event.claim_token) for event in events]
+                    ),
+                    OutboxEvent.delivered_at.is_(None),
+                )
+                .values(delivered_at=func.now(), claimed_at=None, claim_token=None)
+            ).rowcount
+            if changed != len(events):
                 raise RuntimeError("Outbox event lease is no longer valid.")
-            row.delivered_at = _database_now(session)
-            row.claimed_at = None
-            row.claim_token = None
 
     def release_failed(
         self,
@@ -123,36 +138,37 @@ class SqlOutboxRepository:
         if not failure_detail.strip():
             raise ValueError("failure_detail is required.")
         with self._sessions.begin() as session:
-            row = session.scalar(
-                select(OutboxEvent)
+            # 租约行读取同时带回数据库时钟，重试时间与死信时间直接使用该值。
+            row = session.execute(
+                select(OutboxEvent, func.now())
                 .where(OutboxEvent.id == event.id, OutboxEvent.claim_token == event.claim_token)
                 .with_for_update()
-            )
-            if row is None or row.delivered_at is not None:
+            ).first()
+            if row is None or row[0].delivered_at is not None:
                 raise RuntimeError("Outbox event lease is no longer valid.")
-            now = _database_now(session)
-            row.attempt_count += 1
-            row.last_error = failure_detail
-            row.claimed_at = None
-            row.claim_token = None
-            if row.attempt_count >= retry_policy.max_attempts:
-                row.dead_lettered_at = now
+            stored, now = row[0], row[1]
+            stored.attempt_count += 1
+            stored.last_error = failure_detail
+            stored.claimed_at = None
+            stored.claim_token = None
+            if stored.attempt_count >= retry_policy.max_attempts:
+                stored.dead_lettered_at = now
                 return True
-            row.available_at = now + retry_policy.retry_delay(row.attempt_count)
+            stored.available_at = now + retry_policy.retry_delay(stored.attempt_count)
             return False
 
     def purge_delivered(self, *, retention: timedelta) -> int:
         if retention <= timedelta(0):
             raise ValueError("retention must be positive.")
         with self._sessions.begin() as session:
-            cutoff = _database_now(session) - retention
+            # 保留期截止时间由删除语句内的数据库时钟直接计算，不再单独查询 now()。
             result = session.execute(
-                delete(OutboxEvent).where(OutboxEvent.delivered_at.is_not(None), OutboxEvent.delivered_at < cutoff)
+                delete(OutboxEvent).where(
+                    OutboxEvent.delivered_at.is_not(None),
+                    OutboxEvent.delivered_at
+                    < func.timestampadd(
+                        literal_column("MICROSECOND"), -int(retention.total_seconds() * 1_000_000), func.now()
+                    ),
+                )
             )
             return int(result.rowcount or 0)
-
-
-def _database_now(session: Session) -> datetime:
-    from sqlalchemy import func, select
-
-    return session.scalar(select(func.now()))

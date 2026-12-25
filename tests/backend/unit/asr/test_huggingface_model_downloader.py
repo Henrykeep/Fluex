@@ -18,6 +18,7 @@ from backend.video_summary.infrastructure.asr.huggingface_model_downloader impor
     HuggingFaceDownloadCancelled,
     HuggingFaceDownloadSpec,
     HuggingFaceModelDownloader,
+    _raise_if_download_cancelled,
 )
 
 
@@ -31,6 +32,8 @@ class _Reporter:
         self.cancel_after_updates = cancel_after_updates
         self.update_calls = 0
         self.cancel_requested = False
+        self.is_cancel_calls = 0
+        self.raise_cancel_calls = 0
         self.progress_values: list[float | None] = []
         self.completed_detail: str | None = None
         self.failure: str | None = None
@@ -52,9 +55,11 @@ class _Reporter:
         del detail
 
     def is_cancel_requested(self) -> bool:
+        self.is_cancel_calls += 1
         return self.cancel_requested
 
     def raise_if_cancelled(self) -> None:
+        self.raise_cancel_calls += 1
         if self.cancel_requested:
             raise RuntimeError("任务已取消")
 
@@ -295,6 +300,44 @@ def test_no_matching_repo_file_raises(monkeypatch, tmp_path: Path) -> None:
             ),
             reporter,
         )
+
+
+def test_cancel_probe_uses_single_reporter_call(monkeypatch, tmp_path: Path) -> None:
+    """逐 chunk 的取消检查只走 raise_if_cancelled，不再先查一次 is_cancel_requested。"""
+    reporter = _Reporter()
+    _install_fakes(monkeypatch, siblings=_siblings(), contents=_contents())
+
+    HuggingFaceModelDownloader().download(_make_spec(tmp_path / "model"), reporter)
+
+    assert reporter.is_cancel_calls == 0
+    assert reporter.raise_cancel_calls > 0
+
+
+def test_english_cancel_message_falls_back_to_cancel_probe() -> None:
+    """取消异常的文本不含“取消”时，仍以 is_cancel_requested 兜底识别为取消。"""
+    class _EnglishCancelReporter(_Reporter):
+        def raise_if_cancelled(self) -> None:
+            self.raise_cancel_calls += 1
+            if self.cancel_requested:
+                raise RuntimeError("Job cancellation was requested.")
+
+    reporter = _EnglishCancelReporter()
+    reporter.cancel_requested = True
+
+    with pytest.raises(HuggingFaceDownloadCancelled):
+        _raise_if_download_cancelled(reporter)
+
+    assert reporter.is_cancel_calls == 1
+
+
+def test_unrelated_runtime_error_propagates_unchanged() -> None:
+    """非取消的 RuntimeError 原样抛出，不误判为任务取消。"""
+    class _BoomReporter(_Reporter):
+        def raise_if_cancelled(self) -> None:
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _raise_if_download_cancelled(_BoomReporter())
 
 
 def test_progress_is_monotonic_within_download_band(monkeypatch, tmp_path: Path) -> None:

@@ -1,6 +1,5 @@
 """Bounded, actor-fair chat admission shared across API processes."""
 from contextlib import contextmanager
-from datetime import timedelta
 from threading import Event, Thread
 import json
 import logging
@@ -31,24 +30,25 @@ class SqlChatQueue:
 
     @staticmethod
     def _lock(session):
+        # InnoDB 执行带冲突的 INSERT ... ON DUPLICATE KEY UPDATE 时已持有该行排他锁，
+        # 同一事务无需再补 SELECT ... FOR UPDATE；时间统一取数据库时钟。
         session.execute(text("INSERT INTO chat_queue_state (id) VALUES ('chat') ON DUPLICATE KEY UPDATE id=id"))
-        session.execute(text("SELECT id FROM chat_queue_state WHERE id='chat' FOR UPDATE"))
-        now = session.scalar(text("SELECT UTC_TIMESTAMP()"))
-        session.execute(text("UPDATE chat_requests SET status='failed',finished_at=:now WHERE status IN ('queued','running','cancelling') AND lease_expires_at<:now"), {"now": now})
-        return now
+        session.execute(text("UPDATE chat_requests SET status='failed',finished_at=UTC_TIMESTAMP() WHERE status IN ('queued','running','cancelling') AND lease_expires_at<UTC_TIMESTAMP()"))
 
     def enqueue(self, context, operation_id):
         with self.sessions.begin() as session:
-            now = self._lock(session)
-            waiting = session.scalar(text("SELECT COUNT(*) FROM chat_requests WHERE status='queued'"))
-            own = session.scalar(text("SELECT COUNT(*) FROM chat_requests WHERE status='queued' AND actor_id=:actor"), {"actor": context.actor_id})
+            self._lock(session)
+            waiting, own = session.execute(text("""SELECT
+                (SELECT COUNT(*) FROM chat_requests WHERE status='queued'),
+                (SELECT COUNT(*) FROM chat_requests WHERE status='queued' AND actor_id=:actor)"""),
+                {"actor": context.actor_id}).one()
             if waiting >= self.waiting_limit or own >= self.per_actor_waiting:
                 raise ChatQueueFull("对话请求较多，请稍后重试。")
             session.execute(text("""INSERT INTO chat_requests
                 (id,workspace_id,actor_id,status,created_at,lease_expires_at)
-                VALUES (:id,:workspace,:actor,'queued',:now,:expires)"""),
+                VALUES (:id,:workspace,:actor,'queued',UTC_TIMESTAMP(),DATE_ADD(UTC_TIMESTAMP(), INTERVAL :waiting SECOND))"""),
                 {"id": operation_id, "workspace": context.workspace_id, "actor": context.actor_id,
-                 "now": now, "expires": now + timedelta(seconds=self.waiting_seconds)})
+                 "waiting": self.waiting_seconds})
 
     def get(self, context, operation_id):
         with self.sessions() as session:
@@ -77,24 +77,26 @@ class SqlChatQueue:
 
     def try_start(self, context, operation_id):
         with self.sessions.begin() as session:
-            now = self._lock(session)
-            own = session.execute(text("SELECT status FROM chat_requests WHERE id=:id AND actor_id=:actor AND workspace_id=:workspace"),
-                {"id": operation_id, "actor": context.actor_id, "workspace": context.workspace_id}).first()
-            if own is None or own.status not in ('queued', 'running'):
+            self._lock(session)
+            # 自身状态、已占用槽位与队首候选共用一次快照读取，缩短等待中的轮询事务。
+            own_status, active_count, next_queued_id = session.execute(text("""SELECT
+                (SELECT status FROM chat_requests WHERE id=:id AND actor_id=:actor AND workspace_id=:workspace),
+                (SELECT COUNT(*) FROM chat_requests WHERE status IN ('running','cancelling')),
+                (SELECT queued.id FROM chat_requests AS queued
+                    WHERE queued.status='queued' AND NOT EXISTS (
+                        SELECT 1 FROM chat_requests AS active WHERE active.actor_id=queued.actor_id AND active.status IN ('running','cancelling'))
+                    ORDER BY queued.sequence LIMIT 1)"""),
+                {"id": operation_id, "actor": context.actor_id, "workspace": context.workspace_id}).one()
+            if own_status is None or own_status not in ('queued', 'running'):
                 raise ChatRequestCancelled("对话等待已结束，请重新发起。")
-            if own.status == 'running':
+            if own_status == 'running':
                 return True
-            count = session.scalar(text("SELECT COUNT(*) FROM chat_requests WHERE status IN ('running','cancelling')"))
-            if count >= self.capacity:
+            if active_count >= self.capacity:
                 return False
-            selected = session.scalar(text("""SELECT queued.id FROM chat_requests AS queued
-                WHERE queued.status='queued' AND NOT EXISTS (
-                    SELECT 1 FROM chat_requests AS active WHERE active.actor_id=queued.actor_id AND active.status IN ('running','cancelling'))
-                ORDER BY queued.sequence LIMIT 1"""))
-            if selected != operation_id:
+            if next_queued_id != operation_id:
                 return False
-            session.execute(text("UPDATE chat_requests SET status='running',started_at=:now,lease_expires_at=:expires WHERE id=:id"),
-                {"id": operation_id, "now": now, "expires": now + timedelta(seconds=self.lease_seconds)})
+            session.execute(text("UPDATE chat_requests SET status='running',started_at=UTC_TIMESTAMP(),lease_expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL :lease SECOND) WHERE id=:id"),
+                {"id": operation_id, "lease": self.lease_seconds})
             return True
 
     def attach_reservation(self, operation_id, reservation_id, model_profile):
@@ -120,7 +122,7 @@ class SqlChatQueue:
             if row is None or row['accounting_status'] != 'pending' or row['status'] not in {'succeeded','failed','cancelled'}:
                 return
             context = WorkspaceContext(row['workspace_id'], row['actor_id'], row['id'])
-            totals = usage_store.summarize(range_key='all', workspace_id=context.workspace_id, actor_id=context.actor_id, operation_ids=[operation_id]).total
+            totals = usage_store.total(range_key='all', workspace_id=context.workspace_id, actor_id=context.actor_id, operation_ids=[operation_id])
             usage = UsageRecord(units=1, operation='agent_chat', operation_id=operation_id,
                                 model_profile=row['model_profile'], input_tokens=totals.prompt_tokens, output_tokens=totals.completion_tokens)
             if row['status'] == 'succeeded':

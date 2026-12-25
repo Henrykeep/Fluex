@@ -393,6 +393,7 @@ def _build_container(
         workspace=WorkspaceDTO(id="workspace-1", title="Workspace"),
         series=[LibrarySeriesDTO(id="series-1", title="课程", videos=resolved_videos, is_linked=True)],
     )
+    linked_workspace.series = library.series[0]
     series_resolver = mock_service(ResolveBilibiliSeries)
     series_resolver.run.side_effect = resolve_series or default_resolve_series
     video_resolver = mock_service(ResolveBilibiliVideo)
@@ -484,6 +485,10 @@ class _FakeGenerateVideoSummary:
 class _FakeLinkedWorkspace:
     def __init__(self, video: LibraryVideoCardDTO) -> None:
         self._video = video
+        self.series = None
+
+    def get_series(self, series_id: str):
+        return self.series if self.series is not None and self.series.id == series_id else None
 
     def get_linked_video_for_download(self, series_id: str, video_id: str):
         if series_id == "series-1" and video_id == self._video.id:

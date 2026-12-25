@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace, field
 from sqlalchemy.orm import Session, sessionmaker
 from backend.core.concurrency import RequestLimiter
 from filelock import FileLock
-from backend.video_summary.infrastructure.persistence.control_plane_repository import ControlPlaneConflictError
 from pathlib import Path
 import httpx
 
@@ -18,6 +17,7 @@ from backend.video_summary.infrastructure.config.user_preferences import load_ef
 from backend.core.metering import ResourceBudget
 from backend.core.chat_queue import SqlChatQueue
 from backend.video_summary.generation.errors import MediaSourceUnavailableError
+from backend.video_summary.generation.progress_throttle import ThrottledProgressReporter
 from backend.api.adapters.agent_runtime_provider import LazyAgentRuntimeProvider
 from backend.api.adapters.linked_video_downloader import ProviderLinkedVideoDownloader
 from backend.api.di.workspace_services import WorkspaceServices
@@ -80,6 +80,7 @@ from backend.video_summary.library.usecases import (
     RenameSeries,
     RenameVideo,
     ExportSeriesArchive,
+    RenderSeriesExportMarkdown,
     GenerateVideoKnowledgeCards,
     GenerateVideoAiSummary,
     AutoGenerateVideoArtifacts,
@@ -230,6 +231,27 @@ def build_host_container(
         cover_sync=LinkedCoverSync(session_factory, lambda workspace_id: workspace_services_provider.get_services(
             WorkspaceContext(workspace_id=workspace_id, actor_id="system-worker", request_id="cover-sync")).linked_series_workspace),
     )
+
+
+def _materialize_ai_summary_frames(
+    workspace: SqlVideoWorkspace,
+    media_processor,
+    *,
+    video_id: str,
+    video_path: Path,
+    output_dir: Path,
+    content: str,
+) -> None:
+    """物化 AI 概况引用的截图，并把全部已存在的帧作为一批制品写入。"""
+    materialize_note_frames(
+        video_path=video_path, output_dir=output_dir, content=content, frame_extractor=media_processor)
+    frames = [
+        output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
+        for marker in parse_note_image_markers(content)
+    ]
+    existing = [frame for frame in frames if frame.is_file()]
+    if existing:
+        workspace.save_binary_artifacts(video_id=video_id, kind="note_frame", source_paths=existing)
 
 
 def build_workspace_services(
@@ -416,11 +438,8 @@ def build_workspace_services(
     operation_handlers["generate_video_ai_summary"] = run_video_ai_summary_job
     operation_handlers["generate_video_courseware"] = run_video_courseware_job
     def materialize_ai_summary_frames(*, video_id, video_path, output_dir, content):
-        materialize_note_frames(video_path=video_path, output_dir=output_dir, content=content, frame_extractor=FfmpegMediaProcessor())
-        for marker in parse_note_image_markers(content):
-            frame = output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
-            if frame.is_file():
-                workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=frame)
+        _materialize_ai_summary_frames(workspace, FfmpegMediaProcessor(), video_id=video_id,
+            video_path=video_path, output_dir=output_dir, content=content)
 
     ai_summary_use_case = GenerateVideoAiSummary(
         workspace,
@@ -558,7 +577,7 @@ def build_workspace_services(
         processing_mode = str(payload.get("processing_mode") or "summary")
         if processing_mode not in {"summary", "transcript"}:
             raise ValueError("processing_mode must be summary or transcript.")
-        series = next((item for item in workspace.list_series() if item.id == series_id), None)
+        series = workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         pending = [
@@ -568,41 +587,31 @@ def build_workspace_services(
         if payload.get('video_ids') is not None:
             pending=[video for video in pending if video.id in payload['video_ids']]
         reporter.update("queue", 0.0, f"正在创建 {len(pending)} 个视频子任务")
-        sources = {video.id: workspace.get_video_source(series_id, video.id) is not None for video in pending}
+        sources = GetVideoSource(workspace).run_series(series_id, [video.id for video in pending])
         for video in pending:
             if not sources[video.id] and not (video.is_linked or video.status == "linked"):
                 raise MediaSourceUnavailableError(f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")
         progress_step = max(1, len(pending) // 8)
-        for index, video in enumerate(pending, start=1):
-            reporter.raise_if_cancelled()
+        requests = []
+        for video in pending:
             has_source = sources[video.id]
             child_operation = (
                 "process_agent_video"
                 if not has_source and (video.is_linked or video.status == "linked")
                 else ("generate_summary" if processing_mode == "summary" else "generate_transcript")
             )
-            try:
-                child = job_repository.submit(
-                    workspace_id=claim.workspace_id,
-                    resource_type="video",
-                    resource_id=video.id,
-                    operation=child_operation,
-                    request_payload={
-                        "series_id": series_id,
-                        "video_id": video.id,
-                        "processing_mode": processing_mode,
-                        "transcript_enhancement_enabled": payload.get("transcript_enhancement_enabled"),
-                        "use_saved_manual_transcript": True,
-                    },
-                    active_key=f"video:{video.id}:{child_operation}",
-                    idempotency_scope_id=claim.id,
-                    idempotency_key=f"{video.id}:{child_operation}",
-                    parent_job_id=claim.id,
-                )
-                if not child.created:
-                    reporter.update("queue", index / max(1, len(pending)) * 100.0, f"视频已有任务，跳过：{video.title}")
-                    continue
-            except ControlPlaneConflictError:
+            requests.append((video.id, child_operation, {
+                "series_id": series_id,
+                "video_id": video.id,
+                "processing_mode": processing_mode,
+                "transcript_enhancement_enabled": payload.get("transcript_enhancement_enabled"),
+                "use_saved_manual_transcript": True,
+            }))
+        reporter.raise_if_cancelled()
+        children = job_repository.submit_series_children(parent_claim=claim, children=requests)
+        for index, (video, child) in enumerate(zip(pending, children), start=1):
+            reporter.raise_if_cancelled()
+            if not child.created:
                 reporter.update("queue", index / max(1, len(pending)) * 100.0, f"视频已有任务，跳过：{video.title}")
                 continue
             if index == 1 or index == len(pending) or index % progress_step == 0:
@@ -639,13 +648,16 @@ def build_workspace_services(
         manager = {"faster_whisper": model_manager, "whisper_cpp": whisper_cpp_manager}.get(provider)
         if manager is None or not manager.is_supported(model_id):
             raise ValueError(f"unsupported {provider} model '{model_id}'")
-        await asyncio.to_thread(manager.download, model_id, progress_reporter=reporter)
+        # 下载器按网络 chunk 回调进度；同阶段写入节流为每秒一次，避免逐 chunk 写库。
+        await asyncio.to_thread(manager.download, model_id,
+            progress_reporter=ThrottledProgressReporter(reporter))
 
     async def run_rag_model_prepare_job(claim, reporter) -> None:
         model_key = claim.request_payload.get("model_key")
         if not isinstance(model_key, str) or not model_key.strip():
             raise ValueError("RAG model job requires model_key.")
-        await asyncio.to_thread(rag_model_manager.download, model_key, progress_reporter=reporter)
+        await asyncio.to_thread(rag_model_manager.download, model_key,
+            progress_reporter=ThrottledProgressReporter(reporter))
 
     operation_handlers["prepare_asr_model"] = run_asr_model_prepare_job
     operation_handlers["prepare_rag_model"] = run_rag_model_prepare_job
@@ -717,6 +729,7 @@ def build_workspace_services(
         rename_series=RenameSeries(workspace),
         rename_video=RenameVideo(workspace),
         export_series_archive=ExportSeriesArchive(workspace),
+        render_series_export_markdown=RenderSeriesExportMarkdown(workspace),
         import_media_series=ImportMediaSeries(workspace),
         import_playground_media=ImportPlaygroundMedia(workspace),
         import_series_media=ImportSeriesMedia(workspace),

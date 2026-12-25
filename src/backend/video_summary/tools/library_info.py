@@ -63,7 +63,7 @@ GET_VIDEO_TRANSCRIPT_TOOL = ToolDefinition(
 def create_list_series_videos_handler(workspace: VideoLibraryReader):
     def execute_list_series_videos(call: ListSeriesVideosCall, context: AgentContext) -> ToolExecutionResult:
         resolved_series_id = _resolve_series_id(call.series_id, context)
-        series = next((item for item in workspace.list_series() if item.id == resolved_series_id), None)
+        series = workspace.get_series(resolved_series_id)
         if series is None:
             return ToolExecutionResult(
                 tool_name=ToolName.LIST_SERIES_VIDEOS,
@@ -106,7 +106,8 @@ def create_get_video_summary_handler(workspace: VideoLibraryReader):
                 },
             )
         resolved_series_id, resolved_video_id = resolved_target
-        summary = workspace.get_video_summary(resolved_series_id, resolved_video_id)
+        # 工具只回传 payload 的字段（章节转写与截图地址都会被丢弃），无需展开转写。
+        summary = workspace.get_video_summary_context(resolved_series_id, resolved_video_id)
         if summary is None:
             return ToolExecutionResult(
                 tool_name=ToolName.GET_VIDEO_SUMMARY,

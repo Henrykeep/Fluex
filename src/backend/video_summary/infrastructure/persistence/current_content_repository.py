@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -56,12 +57,16 @@ class SqlCurrentContentRepository:
     ) -> None:
         _validate_payload(payload)
         with self._session_factory.begin() as session:
-            job = session.scalar(select(Job).where(Job.id == job_id).with_for_update())
-            if job is None:
+            # 加锁读取任务行时一并取回数据库时钟，租约校验不再单独查询 now()。
+            row = session.execute(
+                select(Job, func.now()).where(Job.id == job_id).with_for_update()
+            ).first()
+            if row is None:
                 raise ContentPublishError("Cannot stage content for a missing job.")
+            job, now = row[0], row[1]
             if job.resource_id != video_id:
                 raise ContentPublishError("Job resource does not match staged video.")
-            _require_owned_job(session, job, worker_id=worker_id, lease_token=lease_token)
+            _require_owned_job(job, worker_id=worker_id, lease_token=lease_token, now=now)
             require_execution_lease(session, job.workspace_id)
             existing = session.get(JobContentStaging, job_id)
             if existing is None:
@@ -86,13 +91,17 @@ class SqlCurrentContentRepository:
             staged = session.scalar(select(JobContentStaging).where(JobContentStaging.job_id == job_id).with_for_update())
             if staged is None or staged.state != "ready":
                 raise ContentPublishError("No ready staged content exists for this job.")
-            job = session.scalar(select(Job).where(Job.id == job_id).with_for_update())
+            # 加锁读取任务行时一并取回数据库时钟，租约校验不再单独查询 now()。
+            row = session.execute(
+                select(Job, func.now()).where(Job.id == job_id).with_for_update()
+            ).first()
+            job, now = (row[0], row[1]) if row is not None else (None, None)
             video = session.scalar(select(Video).where(Video.id == staged.video_id).with_for_update())
             if job is None or video is None:
                 raise ContentPublishError("Staged content references a missing job or video.")
             if job.resource_id != video.id:
                 raise ContentPublishError("Job resource does not match staged video.")
-            _require_owned_job(session, job, worker_id=worker_id, lease_token=lease_token)
+            _require_owned_job(job, worker_id=worker_id, lease_token=lease_token, now=now)
             if job.cancel_requested_at is not None:
                 raise ContentPublishError("Cancelled jobs cannot publish content.")
             require_execution_lease(session, job.workspace_id)
@@ -134,7 +143,8 @@ class SqlCurrentContentRepository:
                 job.claimed_by = None
                 job.lease_token = None
                 job.lease_expires_at = None
-                job.finished_at = session.scalar(select(func.now()))
+                # 复用加锁读取任务行时取回的数据库时钟，不再单独查询 now()。
+                job.finished_at = now
                 if worker_id is not None and lease_token is not None:
                     attempt = session.scalar(
                         select(JobAttempt).where(
@@ -175,17 +185,16 @@ class SqlCurrentContentRepository:
 
 
 def _require_owned_job(
-    session: Session,
     job: Job,
     *,
     worker_id: str | None,
     lease_token: str | None,
+    now: datetime,
 ) -> None:
     if (worker_id is None) != (lease_token is None):
         raise ContentPublishError("Worker identity and lease token must be supplied together.")
     if worker_id is None:
         return
-    now = session.scalar(select(func.now()))
     if (
         job.status != "running"
         or job.claimed_by != worker_id

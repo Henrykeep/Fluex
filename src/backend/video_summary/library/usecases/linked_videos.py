@@ -110,12 +110,9 @@ class CreateAgentLinkedSeries:
         normalized_title = title.strip()
         if not normalized_title:
             raise ValueError("title cannot be blank")
-        existing = next(
-            (item for item in self._workspace.list_series() if item.is_agent_managed and item.title == normalized_title),
-            None,
-        )
-        if existing is not None:
-            linked_existing = self._workspace.get_linked_series(existing.id)
+        existing_id = self._workspace.find_agent_series_id_by_title(normalized_title)
+        if existing_id is not None:
+            linked_existing = self._workspace.get_linked_series(existing_id)
             if linked_existing is not None:
                 return _to_series_dto(linked_existing)
 
@@ -235,7 +232,7 @@ class ResolveBilibiliVideo:
 
         video = await self._resolver.resolve_single_video(self._parser.parse(url))
         series_id = self._workspace.ensure_bilibili_inbox_series()
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
+        series = self._workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         return self._save_video(video, series_id, series)
@@ -296,7 +293,7 @@ def _resolve_video_target(
     target_series_id: str | None,
 ) -> tuple[str, LibrarySeriesDTO]:
     series_id = target_series_id or workspace.ensure_playground_series()
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         raise LookupError(f"series not found '{series_id}'")
     return series_id, series

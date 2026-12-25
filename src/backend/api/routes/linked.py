@@ -49,6 +49,7 @@ async def process_agent_series(
     video_ids = [item.strip() for item in payload.video_ids if item.strip()]
     try:
         series = _find_series(container, series_id)
+        series_video_ids = {video.id for video in series.videos}
         target_video_ids = video_ids or [
             video.id
             for video in series.videos
@@ -58,7 +59,8 @@ async def process_agent_series(
             raise ValueError("agent series has no pending videos")
         submissions = []
         for video_id in target_video_ids:
-            _find_video(container, series_id, video_id)
+            if video_id not in series_video_ids:
+                raise LookupError(f"video not found '{series_id}/{video_id}'")
             submissions.append(
                 _submit_agent_video_job(
                     container=container,
@@ -125,19 +127,10 @@ async def resolve_bilibili_series(request: ResolveBilibiliSeriesRequest, contain
 def _find_series(container, series_id: str):
     if not series_id.strip():
         raise ValueError("series_id must not be blank")
-    library = container.list_video_library.run()
-    for series in library.series:
-        if series.id == series_id:
-            return series
-    raise LookupError(f"series not found '{series_id}'")
-
-
-def _find_video(container, series_id: str, video_id: str):
-    series = _find_series(container, series_id)
-    for video in series.videos:
-        if video.id == video_id:
-            return video
-    raise LookupError(f"video not found '{series_id}/{video_id}'")
+    series = container.linked_series_workspace.get_series(series_id)
+    if series is None:
+        raise LookupError(f"series not found '{series_id}'")
+    return series
 
 
 def _submit_agent_video_job(

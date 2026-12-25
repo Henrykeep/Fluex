@@ -70,8 +70,11 @@ def require_execution_lease(session, workspace_id: str) -> None:
     if scope is None:
         return
     claim = scope.claim
-    now = session.scalar(select(func.now()))
-    job = session.scalar(select(Job).where(Job.id == claim.id).with_for_update())
+    # 加锁读取任务行时一并取回数据库时钟，租约校验不再单独查询 now()。
+    row = session.execute(
+        select(Job, func.now()).where(Job.id == claim.id).with_for_update()
+    ).first()
+    job, now = (row[0], row[1]) if row is not None else (None, None)
     if (
         job is None
         or claim.workspace_id != workspace_id
@@ -86,11 +89,21 @@ def require_execution_lease(session, workspace_id: str) -> None:
         )
     ):
         raise JobLeaseLostError("Worker no longer owns an active execution lease.")
-    for video_id, expected in sorted(scope.input_versions.items()):
-        actual = session.scalar(
-            select(Video.content_version).where(Video.id == video_id).with_for_update()
+    # 一次 IN 加锁取回全部待校验版本：系列级任务会观测到其读取过的每个视频，
+    # 逐视频 SELECT FOR UPDATE 会让每次写入的校验查询数随视频数线性增长。
+    # InnoDB 按主键序加锁，与逐行 sorted() 的加锁顺序一致；缺失行按内容变更处理。
+    if not scope.input_versions:
+        return
+    rows = session.execute(
+        select(Video.id, Video.content_version)
+        .where(Video.id.in_(sorted(scope.input_versions)))
+        .with_for_update()
+    ).all()
+    actual_versions = {row[0]: row[1] for row in rows}
+    if len(actual_versions) != len(scope.input_versions) or any(
+        actual_versions[video_id] != expected
+        for video_id, expected in scope.input_versions.items()
+    ):
+        raise ContentVersionConflictError(
+            "Source content changed during generation; stale output cannot be published."
         )
-        if actual != expected:
-            raise ContentVersionConflictError(
-                "Source content changed during generation; stale output cannot be published."
-            )

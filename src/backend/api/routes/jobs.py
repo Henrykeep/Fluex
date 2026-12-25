@@ -64,12 +64,12 @@ def job_statistics(job_repository: JobRepositoryDep, context: WorkspaceContext =
 
 @router.get("/api/jobs/{job_id}")
 def get_job(job_id: str, job_repository: JobRepositoryDep, context: WorkspaceContext = Depends(get_workspace_context)) -> dict[str, object]:
-    snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
+    # 父任务与子任务一次读取；非批量任务的子任务列表自然为空。
+    snapshot, children = job_repository.get_with_children(job_id, workspace_id=context.workspace_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="job not found")
     payload = job_snapshot_payload(snapshot)
     if snapshot.operation == "generate_series_batch":
-        children = job_repository.children(job_id, workspace_id=context.workspace_id)
         payload["children"] = [job_snapshot_payload(child) for child in children]
         payload["dispatch_complete"] = snapshot.status == "succeeded"
         payload["batch_complete"] = snapshot.status in _TERMINAL_STATUSES and all(child.status in _TERMINAL_STATUSES for child in children)
@@ -93,16 +93,16 @@ async def stream_job_events(
 ) -> StreamingResponse:
     if after_sequence < 0:
         raise HTTPException(status_code=400, detail="after_sequence cannot be negative")
-    if job_repository.get(job_id, workspace_id=context.workspace_id) is None:
+    # 预检的同一快照直接作为首帧，不再先 get 一次再立即重读。
+    first_page = job_repository.events_with_status(job_id, after_sequence=after_sequence, workspace_id=context.workspace_id)
+    if first_page is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     async def event_stream():
         sequence = after_sequence
-        while True:
-            snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
-            if snapshot is None:
-                break
-            events = job_repository.events(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
+        page = first_page
+        while page is not None:
+            status, events = page
             for event in events:
                 sequence = event.sequence
                 payload = {
@@ -116,10 +116,11 @@ async def stream_job_events(
                     "started_at": event.started_at.timestamp() if event.started_at is not None else None,
                 }
                 yield f"id: {event.sequence}\nevent: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            # 先读任务状态再取事件，保证看到终态时也已读到同一事务里的完成事件。
-            if snapshot.status in _TERMINAL_STATUSES:
+            if status in _TERMINAL_STATUSES:
                 break
             await asyncio.sleep(0.25)
+            # 状态与增量事件一次读取，看到终态时同一快照里的完成事件也已取到。
+            page = job_repository.events_with_status(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
 
     return StreamingResponse(
         event_stream(),

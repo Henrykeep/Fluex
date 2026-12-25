@@ -11,7 +11,7 @@ from tests._job_fixtures import job_snapshot
 
 def test_missing_index_is_reported_even_without_a_job():
     repository = Mock()
-    repository.latest_for_resource.return_value = None
+    repository.latest_for_resource_with_events.return_value = (None, {})
     services = Mock()
     services.inspect_agent_workspace_indexes.return_value = {"index_state": "missing", "video_states": {"v": "missing"}}
     context = WorkspaceContext("workspace", "actor", "request")
@@ -24,8 +24,8 @@ def test_missing_index_is_reported_even_without_a_job():
 
 def test_status_keeps_index_health_separate_from_historical_failed_job():
     repository = Mock()
-    repository.latest_for_resource.return_value = job_snapshot(id="old", status="failed", failure_detail="old failure")
-    repository.events.return_value = []
+    repository.latest_for_resource_with_events.return_value = (
+        job_snapshot(id="old", status="failed", failure_detail="old failure"), {})
     services = Mock()
     services.inspect_agent_workspace_indexes.return_value = {"index_state": "ready", "video_states": {"v": "ready"}}
     result = workspace_index_status(repository, services, WorkspaceContext("workspace", "actor", "request"))

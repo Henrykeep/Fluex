@@ -50,11 +50,38 @@ class VideoLibraryReader(Protocol):
     def list_series(self) -> list[LibrarySeriesDTO]:
         """列出工作区下所有系列（含空系列），按业务顺序排列。"""
 
+    def get_series(self, series_id: str) -> LibrarySeriesDTO | None:
+        """取单个已发布系列及其视频卡片；不存在则返回 `None`。"""
+
+    def get_series_title(self, series_id: str) -> str | None:
+        """只取已发布系列的标题；不存在时返回 `None`。"""
+
+    def list_active_video_ids(self, series_id: str) -> set[str]:
+        """列出单个已发布系列下仍可见的视频 id；系列不存在时返回空集合。"""
+
+    def has_processed_video(self, series_id: str) -> bool:
+        """判断已发布系列下是否已有任一视频生成总结；供只关心存在性的门禁使用。"""
+
     def get_video_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """取视频的源文件与输出目录信息；不存在时返回 `None`。"""
 
+    def get_video_title(self, series_id: str, video_id: str) -> str | None:
+        """只取视频标题；不存在时返回 `None`。"""
+
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         """取视频的结构化总结制品；未生成则返回 `None`。"""
+
+    def get_video_chapter_titles(self, series_id: str, video_id: str) -> list[str]:
+        """只读取总结里的章节标题；未生成或没有章节时返回空列表。"""
+
+    def has_video_summary(self, series_id: str, video_id: str) -> bool:
+        """判断视频是否已生成总结；供只关心存在性的门禁使用，不加载制品内容。"""
+
+    def has_video_transcript(self, series_id: str, video_id: str) -> bool:
+        """判断视频是否已有转写；供只关心存在性的检查使用，不加载转写片段。"""
+
+    def get_video_summary_context(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
+        """取视频总结供 Agent 上下文、学习计划等只消费 payload 的渲染使用；不展开章节转写（调用方另行读取完整转写）。"""
 
     def get_series_catalog(self, series_id: str) -> dict[str, object] | None:
         """取系列目录索引，供 Agent 在 series scope 下做概览检索。"""
@@ -320,6 +347,9 @@ class LinkedSeriesResolverWorkspace(VideoLibraryReader, LinkedSeriesStore, Proto
 
     def ensure_bilibili_inbox_series(self) -> str:
         """取得浏览器扩展 Bilibili 视频的专用收件箱；首次导入时创建。"""
+
+    def find_agent_series_id_by_title(self, title: str) -> str | None:
+        """按标题查找由 agent 管理的链接系列 ID；没有匹配时返回 None。"""
 
 
 class VideoSummaryGenerator(Protocol):

@@ -104,46 +104,85 @@ class MySqlLlmUsageStore:
                  "total": record.total_tokens},
             )
 
+    def total(
+        self, *, range_key: str, workspace_id: str | None = None,
+        actor_id: str | None = None, now: datetime | None = None,
+        operation_ids: list[str] | None = None,
+    ) -> LlmUsageTotals:
+        """Read only the ownership-filtered token totals, for admission and accounting checks."""
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
+        with self._sessions() as session:
+            row = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
+        return LlmUsageTotals(*(int(value) for value in row))
+
+    def totals_by_operation(
+        self, *, range_key: str, workspace_id: str | None = None,
+        actor_id: str | None = None, now: datetime | None = None,
+        operation_ids: list[str] | None = None,
+    ) -> dict[str, LlmUsageTotals]:
+        """一次分组查询取回多个 operation 的 token 合计；缺席的 operation 报零。"""
+        if not operation_ids:
+            return {}
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
+        with self._sessions() as session:
+            rows = session.execute(text(f"SELECT operation_id,COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause} GROUP BY operation_id"), params).all()
+        totals = {operation_id: LlmUsageTotals(0, 0, 0) for operation_id in operation_ids}
+        for row in rows:
+            totals[str(row[0])] = LlmUsageTotals(*(int(value) for value in row[1:]))
+        return totals
+
     def summarize(
         self, *, range_key: str, workspace_id: str | None = None,
         actor_id: str | None = None, now: datetime | None = None,
         operation_ids: list[str] | None = None,
     ) -> LlmUsageSummary:
         """Aggregate the ledger with the same ownership filter for every result section."""
-        resolved_now = now or datetime.now(timezone.utc)
-        started_at = _resolve_range_start(range_key, resolved_now)
-        predicates = []
-        params = {}
-        if started_at is not None:
-            predicates.append("created_at >= :started")
-            params["started"] = started_at
-        for name, value in (("workspace_id", workspace_id), ("actor_id", actor_id)):
-            if value is not None:
-                if not value.strip():
-                    raise ValueError(f"{name} must not be empty.")
-                predicates.append(f"{name} = :{name}")
-                params[name] = value
-        if operation_ids is not None:
-            if not operation_ids:
-                raise ValueError("operation_ids must not be empty.")
-            placeholders = []
-            for index, operation_id in enumerate(operation_ids):
-                key = f"operation_{index}"
-                placeholders.append(":" + key)
-                params[key] = operation_id
-            predicates.append("operation_id IN (" + ",".join(placeholders) + ")")
-        clause = "WHERE " + " AND ".join(predicates) if predicates else ""
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
         with self._sessions() as session:
-            total = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
             categories = session.execute(text(f"SELECT category,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY category ORDER BY SUM(total_tokens) DESC"), params).all()
             providers = session.execute(text(f"SELECT provider,base_url,model,SUM(prompt_tokens),SUM(completion_tokens),SUM(total_tokens) FROM llm_usage {clause} GROUP BY provider,base_url,model ORDER BY SUM(total_tokens) DESC"), params).all()
             recent = session.execute(text(f"SELECT created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens FROM llm_usage {clause} ORDER BY created_at DESC,id DESC LIMIT 50"), params).all()
-            rows = session.execute(text(f"SELECT created_at,category,total_tokens FROM llm_usage {clause} ORDER BY created_at,id"), params).all()
-        granularity, timeline = _build_timeline(list(rows), range_key=range_key, started_at=started_at, now=resolved_now)
-        return LlmUsageSummary(range_key, LlmUsageTotals(*(int(value) for value in total)),
+            rows = session.execute(text("SELECT DATE_FORMAT(created_at,'%Y-%m-%d %H:00:00') AS bucket,category,SUM(total_tokens) "
+                f"FROM llm_usage {clause} GROUP BY bucket,category ORDER BY bucket"), params).all()
+        granularity, timeline = _build_timeline(rows)
+        totals = LlmUsageTotals(*(sum(int(row[index]) for row in categories) for index in (1, 2, 3)))
+        return LlmUsageSummary(range_key, totals,
             [LlmUsageCategorySummary(row[0],*(int(value) for value in row[1:])) for row in categories],
             [LlmUsageProviderSummary(*row[:3],*(int(value) for value in row[3:])) for row in providers],
             [LlmUsageRecord(*row) for row in recent], granularity, timeline)
+
+
+def _usage_predicates(
+    *, range_key: str, workspace_id: str | None, actor_id: str | None,
+    now: datetime | None, operation_ids: list[str] | None,
+) -> tuple[str, dict[str, object]]:
+    """Build the shared ownership filter so every aggregation reads the same rows."""
+    resolved_now = now or datetime.now(timezone.utc)
+    started_at = _resolve_range_start(range_key, resolved_now)
+    predicates = []
+    params: dict[str, object] = {}
+    if started_at is not None:
+        predicates.append("created_at >= :started")
+        params["started"] = started_at
+    for name, value in (("workspace_id", workspace_id), ("actor_id", actor_id)):
+        if value is not None:
+            if not value.strip():
+                raise ValueError(f"{name} must not be empty.")
+            predicates.append(f"{name} = :{name}")
+            params[name] = value
+    if operation_ids is not None:
+        if not operation_ids:
+            raise ValueError("operation_ids must not be empty.")
+        placeholders = []
+        for index, operation_id in enumerate(operation_ids):
+            key = f"operation_{index}"
+            placeholders.append(":" + key)
+            params[key] = operation_id
+        predicates.append("operation_id IN (" + ",".join(placeholders) + ")")
+    return ("WHERE " + " AND ".join(predicates) if predicates else ""), params
 
 
 def _resolve_range_start(range_key: str, now: datetime) -> datetime | None:
@@ -156,11 +195,12 @@ def _resolve_range_start(range_key: str, now: datetime) -> datetime | None:
     raise ValueError(f"unsupported usage range '{range_key}'")
 
 
-def _build_timeline(rows, *, range_key: str, started_at: datetime | None, now: datetime) -> tuple[str, list[LlmUsageTimelineBucket]]:
-    del range_key, started_at, now
+def _build_timeline(rows) -> tuple[str, list[LlmUsageTimelineBucket]]:
+    """Build hourly buckets from SQL hour+category groups instead of every ledger row."""
     buckets: dict[datetime, dict[str, int]] = defaultdict(lambda: {"generation": 0, "chat": 0})
-    for created_at, category, total in rows:
-        timestamp = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
-        bucket = timestamp.replace(minute=0, second=0, microsecond=0)
+    for bucket_value, category, total in rows:
+        if not isinstance(bucket_value, datetime):
+            bucket_value = datetime.strptime(str(bucket_value), "%Y-%m-%d %H:00:00")
+        bucket = bucket_value if bucket_value.tzinfo else bucket_value.replace(tzinfo=timezone.utc)
         buckets[bucket][str(category)] = buckets[bucket].get(str(category), 0) + int(total)
     return "hour", [LlmUsageTimelineBucket(started_at=key, generation_tokens=value.get("generation", 0), chat_tokens=value.get("chat", 0), total_tokens=sum(value.values())) for key, value in sorted(buckets.items())]

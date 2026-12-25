@@ -8,17 +8,18 @@ import json
 import shutil
 from pathlib import Path
 import pytest
-from sqlalchemy import select,text
+from sqlalchemy import event,select,text
 from backend.core.ids import new_ulid
 from backend.core.context import WorkspaceContext
 from backend.core.request_context import bind_workspace_context
-from backend.core.preferences import bind_user_preferences
+from backend.core.preferences import AUTO_ARTIFACT_OPERATIONS,bind_user_preferences
 from backend.core.metering import bind_resource_budget
 from backend.core.quota import QuotaReservation
 from backend.core.chat_queue import SqlChatQueue,ChatQueueFull,ChatRequestCancelled
 from backend.core.job_queue import JobQueueFull
 from backend.video_summary.infrastructure.persistence.job_queue import SqlJobQueuePolicy
 from backend.shared.llm.usage import MySqlLlmUsageStore,LlmUsageRecord
+from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
 from backend.video_summary.infrastructure.persistence.job_worker import SqlJobWorker, WorkerOptions
 from backend.video_summary.infrastructure.persistence.job_worker import SqlJobProgressReporter
@@ -156,6 +157,30 @@ def test_series_parent_waits_for_children_then_has_one_terminal_outcome(stored_v
     events = len(repository.events(parent_id, after_sequence=0, workspace_id=workspace.workspace_id))
     assert repository.reconcile_series_batches() == []
     assert len(repository.events(parent_id, after_sequence=0, workspace_id=workspace.workspace_id)) == events
+
+
+def test_active_for_resources_reports_only_active_matching_pairs(stored_video, mysql_sessions):
+    workspace, _, _ = stored_video
+    repository = SqlJobRepository(mysql_sessions)
+    with mysql_sessions.begin() as session:
+        for resource_id, operation, status in (
+            ('video-a', 'generate_summary', 'queued'),
+            ('video-b', 'generate_transcript', 'waiting_children'),
+            ('video-a', 'process_agent_video', 'succeeded'),
+            ('video-c', 'generate_summary', 'cancelling'),
+        ):
+            session.add(Job(id=new_ulid(), workspace_id=workspace.workspace_id, resource_type='video',
+                resource_id=resource_id, operation=operation, status=status, request_payload={}))
+
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id,
+        resource_ids=['video-a', 'video-b', 'missing'],
+        operations=('generate_summary', 'generate_transcript', 'process_agent_video'),
+    ) == {('video-a', 'generate_summary'), ('video-b', 'generate_transcript')}
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id, resource_ids=[], operations=('generate_summary',)) == set()
+    assert repository.active_for_resources(
+        workspace_id=workspace.workspace_id, resource_ids=['video-a'], operations=()) == set()
 
 
 def test_series_cancellation_stays_pending_until_children_are_terminal(stored_video, mysql_sessions):
@@ -380,6 +405,36 @@ def test_retrying_series_dispatch_reuses_children_and_keeps_waiting(stored_video
         container.model_http_client.close()
 
 
+def test_series_batch_dispatch_reads_only_its_own_series(stored_video, mysql_sessions, tmp_path):
+    workspace, series_id, _ = stored_video
+    (tmp_path/'config').mkdir()
+    shutil.copyfile(Path(__file__).resolve().parents[4]/'config/settings.toml.example',
+        tmp_path/'config/settings.toml.example')
+    container = build_local_container(tmp_path, workspace=workspace)
+    repository = container.job_repository
+    context = container.context_provider.get_context(request_id='scoped-series-dispatch')
+    handler = container.workspace_services_provider.get_services(context).job_operation_handlers['generate_series_batch']
+    parent_id = new_ulid()
+    with mysql_sessions.begin() as session:
+        session.add(Job(id=parent_id, workspace_id=workspace.workspace_id, resource_type='series',
+            resource_id=series_id, operation='generate_series_batch', status='queued',
+            request_payload={'processing_mode': 'summary'}, active_key='scoped-dispatch:'+parent_id))
+    claim = repository.claim(worker_id='scoped-dispatch', lease_seconds=120,
+        operations=frozenset({'generate_series_batch'}))
+    assert claim.id == parent_id
+
+    def fail():
+        raise AssertionError('series dispatch must not scan every series in the workspace')
+
+    workspace.list_series = fail
+    try:
+        with bind_workspace_context(context):
+            assert asyncio.run(handler(claim, SqlJobProgressReporter(repository, claim))) is False
+        assert len(repository.children(parent_id, workspace_id=workspace.workspace_id)) == 1
+    finally:
+        container.model_http_client.close()
+
+
 def test_series_with_missing_media_fails_instead_of_succeeding_with_zero_children(stored_video, mysql_sessions, tmp_path):
     workspace, series_id, video = stored_video
     workspace.get_video_source(series_id, video).source_path.unlink()
@@ -408,3 +463,128 @@ def test_series_with_missing_media_fails_instead_of_succeeding_with_zero_childre
         assert repository.children(parent_id, workspace_id=workspace.workspace_id) == []
     finally:
         container.model_http_client.close()
+
+
+class _SettlingGuard:
+    def __init__(self):
+        self.settled=[]
+    def reserve_job(self,*args):
+        return QuotaReservation(new_ulid())
+    def release(self,*args):
+        pass
+    def settle(self,reservation,actual):
+        self.settled.append(actual)
+
+
+def _record_statements(engine):
+    statements=[]
+    def record(conn,cursor,statement,parameters,context,executemany):
+        statements.append(statement)
+    event.listen(engine,"before_cursor_execute",record)
+    return statements,lambda: event.remove(engine,"before_cursor_execute",record)
+
+
+def test_series_batch_accounting_reads_usage_and_durations_once(stored_video,mysql_sessions):
+    workspace,series,video=stored_video
+    context=WorkspaceContext(workspace.workspace_id,new_ulid(),new_ulid())
+    control=SqlControlPlaneRepository(mysql_sessions)
+    video_ids=[video]+[control.create_video(series_id=series,title=f'V{index}',source_kind='local') for index in range(2)]
+    with mysql_sessions.begin() as session:
+        for video_id in video_ids:
+            session.get(Video,video_id).duration_ms=60000
+    guard=_SettlingGuard()
+    repository=SqlJobRepository(mysql_sessions,quota_guard=guard)
+    with bind_workspace_context(context),bind_user_preferences({}):
+        parent=repository.submit(workspace_id=context.workspace_id,resource_type='series',resource_id=series,
+            operation='generate_series_batch',request_payload={'processing_mode':'summary'},
+            active_key='batch:'+series,idempotency_scope_id=None,idempotency_key=None)
+        children=[repository.submit(workspace_id=context.workspace_id,resource_type='video',resource_id=video_id,
+            operation='generate_summary',request_payload={'series_id':series,'video_id':video_id},
+            active_key='child:'+video_id,idempotency_scope_id=None,idempotency_key=None,parent_job_id=parent.id)
+            for video_id in video_ids]
+        for child in children:
+            with bind_resource_budget(None,child.id):
+                MySqlLlmUsageStore(mysql_sessions).record(LlmUsageRecord(datetime.now(timezone.utc),
+                    'generation','openai','','model',10,2,12))
+    with mysql_sessions.begin() as session:
+        for child in children:
+            row=session.get(Job,child.id);row.status='succeeded';row.active_key=None
+        row=session.get(Job,parent.id);row.status='succeeded';row.active_key=None
+
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+
+    assert len([item for item in statements if "FROM llm_usage" in item])==1
+    assert len([item for item in statements if "FROM videos" in item])==1
+    assert len(guard.settled)==1
+    actual=guard.settled[0]
+    assert (actual.units,actual.input_tokens,actual.output_tokens,actual.duration_seconds)==(3,30,6,180.0)
+    assert [(child.input_tokens,child.duration_seconds) for child in actual.children]==[(10,60.0)]*3
+    assert repository.get(parent.id).accounting_status=='settled'
+
+    # 重复收尾幂等：不再读取账本、不再结算。
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+    assert guard.settled==[actual]
+    assert [item for item in statements if "FROM llm_usage" in item]==[]
+
+
+def test_series_batch_accounting_keeps_artifact_usage_separate(stored_video,mysql_sessions):
+    workspace,series,_video=stored_video
+    context=WorkspaceContext(workspace.workspace_id,new_ulid(),new_ulid())
+    control=SqlControlPlaneRepository(mysql_sessions)
+    video_ids=[control.create_video(series_id=series,title=f'Artifact V{index}',source_kind='local') for index in range(2)]
+    with mysql_sessions.begin() as session:
+        for video_id in video_ids:
+            session.get(Video,video_id).duration_ms=60000
+    guard=_SettlingGuard()
+    repository=SqlJobRepository(mysql_sessions,quota_guard=guard)
+    with bind_workspace_context(context),bind_user_preferences({}):
+        parent=repository.submit(workspace_id=context.workspace_id,resource_type='series',resource_id=series,
+            operation='generate_series_batch',request_payload={'processing_mode':'summary'},
+            active_key='batch:'+series,idempotency_scope_id=None,idempotency_key=None)
+    with bind_workspace_context(context),bind_user_preferences({'auto_generate_artifacts':['mindmap']}):
+        children=[repository.submit(workspace_id=context.workspace_id,resource_type='video',resource_id=video_id,
+            operation='generate_summary',request_payload={'series_id':series,'video_id':video_id},
+            active_key='child:'+video_id,idempotency_scope_id=None,idempotency_key=None,parent_job_id=parent.id)
+            for video_id in video_ids]
+    store=MySqlLlmUsageStore(mysql_sessions)
+    with bind_workspace_context(context):
+        for child,incoming,outgoing,artifact_in,artifact_out in [
+            (children[0],10,2,20,5),(children[1],15,3,7,1)]:
+            with bind_resource_budget(None,child.id):
+                store.record(LlmUsageRecord(datetime.now(timezone.utc),'generation','openai','','model',incoming,outgoing,incoming+outgoing))
+            with bind_resource_budget(None,f'{child.id}:mindmap'):
+                store.record(LlmUsageRecord(datetime.now(timezone.utc),'generation','openai','','model',artifact_in,artifact_out,artifact_in+artifact_out))
+    with mysql_sessions.begin() as session:
+        session.get(Job,children[0].id).status='succeeded'
+        failed_child=session.get(Job,children[1].id);failed_child.status='failed';failed_child.failure_code='generation_failed'
+        # 任一子任务失败时收尾会把父任务标为 failed，计费仍按已产出用量结算。
+        row=session.get(Job,parent.id);row.status='failed';row.failure_code='child_generation_failed'
+
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+
+    assert len([item for item in statements if "FROM llm_usage" in item])==1
+    assert len(guard.settled)==1
+    actual=guard.settled[0]
+    # 父合计 = 父任务 + 全部子任务（含失败子任务 15/3）的用量，不含任何自动产物用量；
+    # units 与 children 只覆盖成功子任务，duration 只按已完成视频求和。
+    assert (actual.units,actual.input_tokens,actual.output_tokens,actual.duration_seconds)==(1,25,5,60.0)
+    assert actual.artifacts==()
+    assert len(actual.children)==1
+    child_record=actual.children[0]
+    assert (child_record.operation_id,child_record.input_tokens,child_record.output_tokens)==(children[0].id,10,2)
+    assert [(item.operation_id,item.operation,item.units,item.input_tokens,item.output_tokens)
+        for item in child_record.artifacts]==[
+        (f'{children[0].id}:mindmap',AUTO_ARTIFACT_OPERATIONS['mindmap'],1,20,5)]
+    assert repository.get(parent.id).accounting_status=='settled'

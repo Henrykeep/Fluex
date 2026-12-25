@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from backend.video_summary.library.models import (
     VideoChapterCardsDTO,
     VideoKnowledgeCardsDTO,
@@ -73,6 +75,23 @@ class GetVideoSource:
     def __init__(self, workspace: VideoLibraryReader) -> None:
         """通过 `VideoLibraryReader` 端口注入具体实现，便于替换。"""
         self._workspace = workspace
+
+    def run_series(self, series_id: str, video_ids: list[str]) -> dict[str, bool]:
+        """批量判断给定视频的本地源媒体是否可用，口径与 `run` 返回非 None 一致。
+
+        SQL 实现提供 `get_series_video_source_presence`（一次 SELECT，只查询
+        传入的视频——blob 校验是整文件读取，不能扩大到无关视频）；缺该能力
+        或返回非映射时逐视频调用 `run`。批量结果缺席的视频（并发删除）按
+        不可用处理。
+        """
+        if not video_ids:
+            return {}
+        reader = getattr(self._workspace, "get_series_video_source_presence", None)
+        if callable(reader):
+            presence = reader(series_id, video_ids=video_ids)
+            if isinstance(presence, Mapping):
+                return {video_id: bool(presence.get(video_id, False)) for video_id in video_ids}
+        return {video_id: self.run(series_id, video_id) is not None for video_id in video_ids}
 
     def run(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
         """返回视频的源文件 DTO；视频不存在则返回 `None`。

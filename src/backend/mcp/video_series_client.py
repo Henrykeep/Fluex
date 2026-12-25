@@ -17,6 +17,10 @@ PROCESS_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXPORT_INLINE_LIMIT_CHARS = 3000
 EXPORT_PREVIEW_CHARS = 2000
 EXPORT_RESOURCE_SCHEME = "vsummary://exports"
+# 批量状态查询的 video_ids 走 GET query，按块发送避免超过服务器请求行长度上限。
+STATUS_VIDEO_BATCH_SIZE = 100
+# 批量导出 markdown 时按块携带 video_ids，避免长系列生成超长请求行。
+EXPORT_VIDEO_BATCH_SIZE = 100
 
 
 class BackendApiError(RuntimeError):
@@ -181,14 +185,8 @@ class VideoSeriesBackendClient:
             "GET",
             f"/api/series/{self._path_segment(series_id)}/generate/status",
         )
-        video_items = []
-        for video in videos:
-            video_id = str(video.get("id", ""))
-            generation = await self._request_json(
-                "GET",
-                f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/generate/status",
-            )
-            video_items.append(_video_status(video, generation))
+        generations = await self._video_generation_statuses(series_id, videos)
+        video_items = [_video_status(video, generations[str(video.get("id", ""))]) for video in videos]
         completion_field = "has_transcript" if processing_mode == "transcript" else "processed"
         return {
             "series_id": series["id"],
@@ -246,34 +244,42 @@ class VideoSeriesBackendClient:
             for video in series.get("videos", [])
             if not selected_ids or str(video.get("id", "")) in selected_ids
         ]
-        items = []
+        batch_items = await self._export_series_markdowns(series_id, kind, videos, selected=bool(selected_ids))
+        items: list[dict[str, Any]] = []
         markdown_items: list[tuple[dict[str, Any], str]] = []
-        for video in videos:
-            video_id = str(video.get("id", ""))
-            try:
-                markdown = await self._request_text(
-                    "GET",
-                    f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/exports/{kind}.md",
-                )
-            except BackendApiError as error:
+        if batch_items is not None:
+            items.extend(batch_items)
+            markdown_items.extend(
+                (item, item["markdown"]) for item in batch_items
+                if item.get("status") == "exported" and isinstance(item.get("markdown"), str)
+            )
+        else:
+            for video in videos:
+                video_id = str(video.get("id", ""))
+                try:
+                    markdown = await self._request_text(
+                        "GET",
+                        f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/exports/{kind}.md",
+                    )
+                except BackendApiError as error:
+                    items.append(
+                        {
+                            "video_id": video_id,
+                            "title": video.get("title", ""),
+                            "status": "missing" if error.status_code == 404 else "failed",
+                            "error": error.detail,
+                        }
+                    )
+                    continue
                 items.append(
                     {
                         "video_id": video_id,
                         "title": video.get("title", ""),
-                        "status": "missing" if error.status_code == 404 else "failed",
-                        "error": error.detail,
+                        "status": "exported",
+                        "markdown": markdown,
                     }
                 )
-                continue
-            items.append(
-                {
-                    "video_id": video_id,
-                    "title": video.get("title", ""),
-                    "status": "exported",
-                    "markdown": markdown,
-                }
-            )
-            markdown_items.append((items[-1], markdown))
+                markdown_items.append((items[-1], markdown))
         exported_markdown = [markdown for _, markdown in markdown_items]
         markdown_chars = sum(len(markdown) for markdown in exported_markdown)
         should_write_file = force_file or output_path is not None or markdown_chars > EXPORT_INLINE_LIMIT_CHARS
@@ -326,6 +332,72 @@ class VideoSeriesBackendClient:
             "items": items,
         }
 
+    async def _export_series_markdowns(
+        self,
+        series_id: str,
+        kind: str,
+        videos: list[dict[str, Any]],
+        *,
+        selected: bool,
+    ) -> list[dict[str, Any]] | None:
+        """按块批量取回各视频的导出 Markdown；后端没有批量端点时返回 None 逐视频回退。
+
+        未指定 video_ids 时一次请求覆盖全部可见视频；指定了子集才按块携带 video_ids。
+        404/405 视为旧后端能力缺失，整批回退；其余状态码继续抛出。
+        """
+        if not videos:
+            return []
+        groups = [videos[start:start + EXPORT_VIDEO_BATCH_SIZE]
+                  for start in range(0, len(videos), EXPORT_VIDEO_BATCH_SIZE)]
+        known = [str(video.get("id", "")) for video in videos]
+        by_id: dict[str, dict[str, Any]] = {}
+        for group in groups:
+            # 导出路由族（availability/.zip/markdown）统一用逗号串接收 video_ids，重复 query 参数只会取到最后一个。
+            params = (
+                {"video_ids": ",".join(str(video.get("id", "")) for video in group)}
+                if selected else None
+            )
+            try:
+                payload = await self._request_json(
+                    "GET",
+                    f"/api/series/{self._path_segment(series_id)}/exports/{kind}/markdown",
+                    params=params,
+                )
+            except BackendApiError as error:
+                if error.status_code not in {404, 405}:
+                    raise
+                return None
+            for item in payload.get("items", []):
+                by_id[str(item.get("video_id", ""))] = item
+        return [by_id[video_id] for video_id in known if video_id in by_id]
+
+    async def _video_generation_statuses(self, series_id: str, videos: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """按块批量取回各视频的生成状态包；后端无批量端点或缺少条目时逐视频回退。"""
+        statuses: dict[str, dict[str, Any]] = {}
+        pending = [str(video.get("id", "")) for video in videos]
+        for start in range(0, len(pending), STATUS_VIDEO_BATCH_SIZE):
+            chunk = pending[start:start + STATUS_VIDEO_BATCH_SIZE]
+            try:
+                payload = await self._request_json(
+                    "GET",
+                    f"/api/series/{self._path_segment(series_id)}/generate/video-statuses",
+                    params={"video_ids": chunk},
+                )
+            except BackendApiError as error:
+                if error.status_code != 404:
+                    raise
+                # 批量端点不可用时，剩余视频全部走逐视频回退。
+                break
+            for item in payload.get("items", []):
+                statuses[str(item.get("video_id", ""))] = item
+        pending = [video_id for video_id in pending if video_id not in statuses]
+        for video_id in pending:
+            statuses[video_id] = await self._request_json(
+                "GET",
+                f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/generate/status",
+            )
+        return statuses
+
     def read_export_resource(self, date: str, filename: str) -> str:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
             raise ValueError(f"invalid export resource date: {date}")
@@ -377,6 +449,13 @@ class VideoSeriesBackendClient:
             await asyncio.sleep(PROCESS_POLL_INTERVAL_SECONDS)
 
     async def _get_series(self, series_id: str) -> dict[str, Any]:
+        """读取单个系列；旧后端没有单系列端点时回退到库列表扫描。"""
+        try:
+            return await self._request_json("GET", f"/api/series/{self._path_segment(series_id)}")
+        except BackendApiError as error:
+            # 旧后端该路径只有 DELETE/PATCH，GET 会返回 405；与新后端 404 一样回退到库列表扫描。
+            if error.status_code not in {404, 405}:
+                raise
         library = await self._request_json("GET", "/api/videos")
         for series in library.get("series", []):
             if series.get("id") == series_id:

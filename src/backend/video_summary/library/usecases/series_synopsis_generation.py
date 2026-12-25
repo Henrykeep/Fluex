@@ -7,6 +7,7 @@ upsert"这一完整闭环，供系列生成用例在每条视频完成后回调�
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from backend.video_summary.library.ports import VideoLibraryReader, WorkspaceIndexRefresher
@@ -35,13 +36,20 @@ def build_series_catalog_payload(
     Raises:
         LookupError: 系列不存在。
     """
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
+    series = workspace.get_series(series_id)
     if series is None:
         raise LookupError(f"series not found '{series_id}'")
 
     videos: list[dict[str, object]] = []
+    # SQL 工作区提供单条 SELECT 的系列总结批量读取；其他实现缺失时退回逐视频读取。
+    reader = getattr(workspace, "get_series_summary_contexts", None)
+    summaries = reader(series_id) if callable(reader) else None
+    use_batch = isinstance(summaries, Mapping)
     for video in series.videos:
-        summary = workspace.get_video_summary(series_id, video.id)
+        if use_batch and video.id in summaries:
+            summary = summaries[video.id]
+        else:
+            summary = workspace.get_video_summary_context(series_id, video.id)
         if summary is None:
             videos.append(
                 {

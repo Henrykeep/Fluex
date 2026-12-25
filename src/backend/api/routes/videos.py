@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from io import BytesIO
 import logging
 import json
@@ -15,9 +16,9 @@ from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from backend.api.adapters.job_status import durable_status
+from backend.api.adapters.job_status import durable_status, durable_status_batch
 
-from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep
@@ -37,6 +38,7 @@ from backend.api.schemas.contracts import (
     UpdateVideoTranscriptRequest,
 )
 from backend.api.schemas.responses import (
+    SeriesResponse,
     VideoChapterCardsResponse,
     VideoKnowledgeCardsResponse,
     VideoLibraryResponse,
@@ -85,6 +87,19 @@ def list_videos(container: WorkspaceServicesDep) -> VideoLibraryResponse:
     """
     library = container.list_video_library.run()
     return VideoLibraryResponse.from_model(library)
+
+
+@router.get("/api/series/{series_id}", response_model=SeriesResponse)
+def get_series(series_id: str, container: WorkspaceServicesDep) -> SeriesResponse:
+    """GET /api/series/{series_id} — 读取单个已发布系列及其视频卡片。
+
+    单系列读取只执行一次系列级查询，不随库内其他系列数量增长；
+    MCP 客户端据此在一次状态轮询中避免加载整个视频库。
+    """
+    series = container.linked_series_workspace.get_series(series_id)
+    if series is None:
+        raise HTTPException(status_code=404, detail=f"series not found '{series_id}'")
+    return SeriesResponse.from_model(series)
 
 
 @router.get("/api/videos/{series_id}/{video_id}/summary")
@@ -1063,24 +1078,24 @@ def generate_series_summaries(
     """提交系列父 Job，由 Worker 创建每个视频的持久子 Job。"""
     processing_mode = "summary" if request is None else request.processing_mode
     try:
-        series = next((item for item in container.list_video_library.run().series if item.id == series_id), None)
+        series = container.linked_series_workspace.get_series(series_id)
         if series is None:
             raise LookupError(f"series not found '{series_id}'")
         pending = [
             video for video in series.videos
             if (not video.has_transcript if processing_mode == "transcript" else not video.processed)
         ]
+        video_operations = ("generate_summary", "generate_transcript", "process_agent_video")
+        active_pairs = job_repository.active_for_resources(
+            workspace_id=container.workspace_id,
+            resource_ids=[video.id for video in pending],
+            operations=video_operations,
+        )
+        sources = container.get_video_source.run_series(series_id, [video.id for video in pending])
         for video in pending:
-            if not (video.is_linked or video.status == "linked") and container.get_video_source.run(series_id, video.id) is None:
+            if not (video.is_linked or video.status == "linked") and not sources.get(video.id, False):
                 raise HTTPException(status_code=409, detail=f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")
-            if any(
-                job_repository.active_for_resource(
-                    workspace_id=container.workspace_id,
-                    resource_id=video.id,
-                    operation=operation,
-                ) is not None
-                for operation in ("generate_summary", "generate_transcript", "process_agent_video")
-            ):
+            if any((video.id, operation) in active_pairs for operation in video_operations):
                 raise ControlPlaneConflictError(f"video '{video.id}' already has an active generation task")
         submitted = job_repository.submit(
             workspace_id=container.workspace_id,
@@ -1420,18 +1435,26 @@ def export_video_courseware_pdf(series_id: str, video_id: str, container: Worksp
     if deck is None:
         raise HTTPException(status_code=404, detail=f"courseware not found for video '{series_id}/{video_id}'")
     slides = deck.get("slides") if isinstance(deck.get("slides"), list) else []
-    slide_paths = []
+    filenames: list[str] = []
     for item in slides:
         if not isinstance(item, dict):
             continue
         filename = str(item.get("image_filename") or "")
-        if not filename:
-            continue
-        materialized = container.linked_series_workspace.materialize_artifact(
-            video_id=video_id,
-            kind="courseware_slide",
-            filename=filename,
-        )
+        if filename:
+            filenames.append(filename)
+    # SQL 工作区一次查询取回全部幻灯片元数据；其他实现缺失批量能力时逐文件读取。
+    workspace = container.linked_series_workspace
+    batch = getattr(workspace, "materialize_artifacts", None)
+    resolved = batch(video_id=video_id, kind="courseware_slide", filenames=filenames) if callable(batch) else None
+    if not isinstance(resolved, Mapping):
+        resolved = {
+            filename: workspace.materialize_artifact(
+                video_id=video_id, kind="courseware_slide", filename=filename)
+            for filename in filenames
+        }
+    slide_paths = []
+    for filename in filenames:
+        materialized = resolved.get(filename)
         if materialized is not None and materialized.is_file():
             slide_paths.append(materialized)
     if not slide_paths:
@@ -1568,6 +1591,40 @@ def export_series_archive(
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return _zip_response(archive.content, archive.filename)
+
+
+@router.get("/api/series/{series_id}/exports/{export_kind}/markdown")
+def get_series_export_markdown_batch(
+    series_id: str,
+    export_kind: str,
+    container: WorkspaceServicesDep,
+    video_ids: str = "",
+) -> dict[str, object]:
+    """GET /api/series/{series_id}/exports/{kind}/markdown — 一次取回系列内每视频的导出 Markdown。
+
+    MCP 系列导出原先逐视频请求 exports/{kind}.md，请求与制品查询数随视频数线性增长。
+    这里用系列级批量读取按同一模板渲染；缺制品的视频带与逐视频端点相同的 404 文案返回
+    missing 项，video_ids 为逗号分隔的可见视频过滤，未知 id 忽略。
+    """
+    selected_video_ids = list(dict.fromkeys(item.strip() for item in video_ids.split(",") if item.strip()))
+    try:
+        items = container.render_series_export_markdown.run(series_id, export_kind, selected_video_ids or None)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return {
+        "items": [
+            {
+                "video_id": item.video_id,
+                "title": item.title,
+                "status": item.status,
+                **({"markdown": item.markdown} if item.markdown is not None else {}),
+                **({"error": item.error} if item.error is not None else {}),
+            }
+            for item in items
+        ]
+    }
 
 
 @router.delete("/api/series/{series_id}")
@@ -1730,15 +1787,57 @@ def get_video_generation_status(
 
 @router.get("/api/series/{series_id}/generate/progress")
 async def stream_series_generation_progress(series_id: str, container: WorkspaceServicesDep, job_repository: JobRepositoryDep, job_id: str) -> StreamingResponse:
-    await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
+    # 预检要在响应开始前返回 404，因此先同步读一次快照；这份快照直接作为首帧，不再重复读取。
+    initial = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
     async def events():
+        payload = initial
         while True:
-            payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
             yield f"event: progress\ndata: {json.dumps(payload['snapshot'], ensure_ascii=False)}\n\n"
             if payload["snapshot"]["status"] in {"succeeded", "failed", "cancelled", "idle"}:
                 return
             await asyncio.sleep(0.5)
+            payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+
+@router.get("/api/series/{series_id}/generate/video-statuses")
+def get_series_video_generation_statuses(
+    series_id: str,
+    container: WorkspaceServicesDep,
+    job_repository: JobRepositoryDep,
+    video_ids: list[str] = Query(default=[]),
+) -> dict[str, object]:
+    """GET /api/series/{series_id}/generate/video-statuses — 一次返回系列内多个视频的生成状态快照。
+
+    MCP 工具轮询系列处理进度时原先逐视频请求 `generate/status`，请求数随视频数线性增长。
+    这里用一次批量任务读取返回同样的单视频快照；只包含该系列可见的视频，
+    `video_ids` 为空表示全部可见视频，未知 id 忽略。没有持久任务的视频回退到内存进度快照，
+    与单视频端点的返回结构一致。
+
+    Args:
+        series_id: 系列 ID。
+        container: FastAPI 依赖注入的 API 容器。
+        job_repository: 任务仓库。
+        video_ids: 可选，只返回这些视频的状态。
+
+    Returns:
+        {"items": [{"video_id", "task_id", "job_id"?, "snapshot"}]}
+    """
+    visible = container.linked_series_workspace.list_active_video_ids(series_id)
+    selected = [video_id for video_id in dict.fromkeys(video_ids) if video_id in visible] if video_ids else sorted(visible)
+    statuses = durable_status_batch(job_repository, workspace_id=container.workspace_id, resource_ids=selected,
+        operations=("generate_summary", "generate_transcript", "process_agent_video"))
+    items = []
+    for video_id in selected:
+        task_id = _build_task_id(series_id, video_id)
+        snapshot = statuses.get(video_id) or {"status": "idle", "progress": None, "detail": None, "job_id": None}
+        if snapshot["job_id"] is not None:
+            items.append({"video_id": video_id, "task_id": task_id,
+                "job_id": snapshot["job_id"], "snapshot": snapshot})
+        else:
+            items.append({"video_id": video_id, "task_id": task_id,
+                "snapshot": container.generation_progress_tracker.get_snapshot(task_id).to_dict()})
+    return {"items": items}
 
 
 @router.get("/api/series/{series_id}/generate/status")
@@ -1789,26 +1888,6 @@ def _build_mindmap_task_id(series_id: str, video_id: str) -> str:
     return f"mindmap|{series_id}|{video_id}"
 
 
-def _get_pending_series_videos(container, series_id: str) -> list[object]:
-    """获取系列下所有未处理（processed=False）的视频列表。
-
-    Args:
-        container: API 容器。
-        series_id: 系列 ID。
-
-    Returns:
-        未处理视频的列表。
-
-    Raises:
-        HTTPException(404): 系列不存在。
-    """
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    if series is None:
-        raise HTTPException(status_code=404, detail=f"series not found '{series_id}'")
-    return [video for video in series.videos if not video.processed]
-
-
 def _ensure_video_exists(container, series_id: str, video_id: str):
     """确认视频资源存在；媒体动作由调用方额外要求可用源文件。
 
@@ -1823,9 +1902,7 @@ def _ensure_video_exists(container, series_id: str, video_id: str):
     Raises:
         HTTPException(404): 视频不存在。
     """
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    video = next((item for item in series.videos if item.id == video_id), None) if series is not None else None
+    video = container.linked_series_workspace.get_video_card(series_id, video_id)
     if video is None:
         raise HTTPException(status_code=404, detail=f"未找到该视频，可能尚未下载：{series_id}/{video_id}")
     return video

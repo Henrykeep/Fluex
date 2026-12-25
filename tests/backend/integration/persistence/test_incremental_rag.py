@@ -2,11 +2,16 @@ import lancedb
 import pytest
 from llama_index.core.embeddings import MockEmbedding
 from pydantic import Field
+from sqlalchemy import event
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
 from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
-from backend.video_summary.infrastructure.rag.agent_memory.retrieval import SeriesRetrievalService, INDEX_TABLE_NAME
+from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
+    SeriesRetrievalService,
+    INDEX_TABLE_NAME,
+    _read_signature_file,
+)
 
 
 class RecordingEmbedding(MockEmbedding):
@@ -19,6 +24,49 @@ class RecordingEmbedding(MockEmbedding):
 
 def _rows(path):
     return lancedb.connect(str(path)).open_table(INDEX_TABLE_NAME).to_arrow().to_pylist()
+
+
+def _record(engine):
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    return statements, lambda: event.remove(engine, "before_cursor_execute", record)
+
+
+def test_incremental_video_upserts_read_workspace_assets_once(stored_video, mysql_sessions, tmp_path):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    targets = [video_id] + [
+        control.create_video(series_id=series_id, title=f"VIDEO-{index}", source_kind="local")
+        for index in range(2)
+    ]
+    for index, target in enumerate(targets):
+        workspace.create_video_note(series_id, target, title=f"Note {index}", content=f"body {index}", source="manual")
+    embed = MockEmbedding(embed_dim=32)
+    source = tmp_path / "source"
+    SeriesRetrievalService(workspace=workspace, db_uri=str(source), embed_model=embed).refresh_all()
+    changes = [{"action": "upsert_video", "series_id": series_id, "video_id": target} for target in targets]
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        target_dir = tmp_path / "target"
+        SeriesRetrievalService(workspace=workspace, db_uri=str(target_dir), embed_model=embed).refresh_incremental(
+            source, changes)
+    finally:
+        stop()
+
+    # 1 次系列 DTO + 6 条工作区制品批量 SELECT，与变更视频数无关（逐视频路径为 6N+1）。
+    selects = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 7
+    texts = [row["text"] for row in _rows(target_dir)]
+    for index in range(len(targets)):
+        assert any(f"body {index}" in text for text in texts)
+    # 内容未变：批量制品算出的签名与已发布快照一致，索引行不被重建。
+    assert _read_signature_file(str(target_dir), INDEX_TABLE_NAME) == _read_signature_file(
+        str(source), INDEX_TABLE_NAME)
 
 
 def test_delta_reuses_other_vectors_and_keeps_previous_snapshot(stored_video, mysql_sessions, tmp_path):
@@ -122,3 +170,41 @@ def test_rag_source_respects_ownership_and_removes_deleted_notes(stored_video,my
         SqlJobRepository(mysql_sessions).request_index_refresh(foreign_id,action='upsert_video',video_id=video_id)
     assert workspace.delete_video_note(series_id,video_id,note.id)
     assert workspace.get_rag_documents(series_id,video_id) == []
+
+
+def test_incremental_single_video_upsert_scopes_the_workspace_batch(stored_video, mysql_sessions, tmp_path, monkeypatch):
+    workspace, series_id, video_id = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    unchanged = [
+        control.create_video(series_id=series_id, title=f"VIDEO-{index}", source_kind="local")
+        for index in range(2)
+    ]
+    for index, target in enumerate([video_id, *unchanged]):
+        workspace.create_video_note(series_id, target, title=f"Note {index}", content=f"body {index}", source="manual")
+    embed = MockEmbedding(embed_dim=32)
+    source = tmp_path / "source"
+    SeriesRetrievalService(workspace=workspace, db_uri=str(source), embed_model=embed).refresh_all()
+
+    captured = {}
+    original = workspace.get_video_assets_by_series
+
+    def spy(series_ids, *, video_ids=None):
+        batch = original(series_ids, video_ids=video_ids)
+        captured["video_ids"] = video_ids
+        captured["videos"] = {video for assets in batch.values() for video in assets}
+        return batch
+
+    monkeypatch.setattr(workspace, "get_video_assets_by_series", spy)
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        target_dir = tmp_path / "target"
+        SeriesRetrievalService(workspace=workspace, db_uri=str(target_dir), embed_model=embed).refresh_incremental(
+            source, [{"action": "upsert_video", "series_id": series_id, "video_id": video_id}])
+    finally:
+        stop()
+
+    # 单个变更只读/装配该视频：未变更视频既不进 SQL 过滤也不进批量映射。
+    assert captured["video_ids"] == [video_id]
+    assert captured["videos"] == {video_id}
+    selects = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 7

@@ -38,8 +38,11 @@ class _Workspace:
             self.series.append(existing)
         return existing.id
 
+    def get_series(self, series_id):
+        return next((item for item in self.series if item.id == series_id), None)
+
     def list_series(self):
-        return self.series
+        raise AssertionError("single-series lookups must not scan the workspace")
 
     def get_linked_series(self, _series_id):
         return None
@@ -101,6 +104,18 @@ class ResolveLinkedVideoPlaygroundTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(workspace.saved.series_id, "existing-playground")
+
+    async def test_unknown_target_series_raises_without_scanning_the_workspace(self):
+        workspace = _Workspace([])
+
+        with self.assertRaisesRegex(LookupError, "series not found 'missing'"):
+            await ResolveLinkedVideo(workspace, {"bilibili": _Resolver()}, _Invalidator()).run(
+                provider="bilibili",
+                url="https://www.bilibili.com/video/BV1example",
+                target_series_id="missing",
+            )
+
+        self.assertIsNone(workspace.saved)
 
 
 if __name__ == "__main__":

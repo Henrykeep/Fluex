@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
-from backend.video_summary.library.models import LibrarySeriesDTO
 from backend.video_summary.library.usecases.linked_videos import CreateAgentLinkedSeries
 
 
@@ -96,17 +95,12 @@ class _FakeLinkedSeriesWorkspace:
             return None
         return next((item for item in series.videos if item.video_id == video_id), None)
 
-    def list_series(self) -> list[LibrarySeriesDTO]:
-        return [
-            LibrarySeriesDTO(
-                id=series.series_id,
-                title=series.title,
-                videos=[],
-                is_linked=True,
-                is_agent_managed=series.is_agent_managed,
-            )
-            for series in self.series.values()
-        ]
+    def find_agent_series_id_by_title(self, title: str) -> str | None:
+        return next(
+            (series.series_id for series in self.series.values()
+             if series.is_agent_managed and series.title == title),
+            None,
+        )
 
 
 class _FakeWorkspaceIndexInvalidator:

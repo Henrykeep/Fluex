@@ -7,6 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from tests._api_fixtures import mock_service
+from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
 from backend.video_summary.library.models import VideoLibraryDTO, WorkspaceDTO, LibrarySeriesDTO, LibraryVideoCardDTO
 from backend.video_summary.library.usecases import ListVideoLibrary
 from unittest import mock
@@ -455,12 +456,14 @@ class FakeContainer:
         self.agent_session_store = agent_session_store or FakeSessionStore()
         self.graph_service_called = False
         self.debug_mode = False
-        self.list_video_library = mock_service(ListVideoLibrary, run=VideoLibraryDTO(
+        library = VideoLibraryDTO(
             workspace=WorkspaceDTO(id="workspace-1", title="Workspace"),
             series=[LibrarySeriesDTO(id="series-1", title="Series", videos=[
                 LibraryVideoCardDTO(id="video-1", title="Video", source_name="video.mp4", processed=True, status="ready")
             ])],
-        ))
+        )
+        self.list_video_library = mock_service(ListVideoLibrary, run=library)
+        self.linked_series_workspace = mock_service(SqlVideoWorkspace, get_series=library.series[0])
         attach_workspace_scope(self)
 
     def get_agent_graph_service(self):

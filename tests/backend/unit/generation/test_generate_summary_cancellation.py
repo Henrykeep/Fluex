@@ -112,6 +112,53 @@ class FakeSummarizer:
         return SummaryDocument(markdown="# Test", summary_data={"title": "Test"})
 
 
+class TranscribeProgressThrottleUseCaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transcribe_progress_writes_are_throttled(self) -> None:
+        class MultiProgressTranscriber(FakeTranscriber):
+            def transcribe(self, audio_path, output_stem, on_progress=None) -> Transcript:
+                # faster-whisper 真实收尾回调是 0.99 级别而非严格 1.0。
+                for ratio in (0.2, 0.4, 0.6, 0.8, 0.9987):
+                    if on_progress is not None:
+                        on_progress(ratio)
+                return Transcript(
+                    language="zh",
+                    segments=[TranscriptSegment(start_seconds=1.0, end_seconds=2.0, text="segment")],
+                )
+
+        class RecordingReporter:
+            def __init__(self) -> None:
+                self.updates: list[tuple[str, float | None]] = []
+
+            def update(self, stage, progress=None, detail=None) -> None:
+                self.updates.append((stage, progress))
+
+            def is_cancel_requested(self) -> bool:
+                return False
+
+            def raise_if_cancelled(self) -> None:
+                pass
+
+        reporter = RecordingReporter()
+        use_case = GenerateVideoSummary(
+            media_processor=WritingMediaProcessor(),
+            transcriber=MultiProgressTranscriber(),
+            transcript_enhancer=None,
+            summarizer=FakeSummarizer(),
+            artifact_store=TemporaryGenerationArtifactStore(),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            with patch("asyncio.to_thread", side_effect=_fake_to_thread):
+                await use_case.run(root / "v.mp4", root / "out", progress_reporter=reporter)
+
+        transcribe_updates = [progress for stage, progress in reporter.updates if stage == "transcribe"]
+        # 逐段回调 5 次，节流后只剩阶段起始、首次进度与结束补报三个事件。
+        self.assertEqual(len(transcribe_updates), 3)
+        self.assertAlmostEqual(transcribe_updates[0], 20.0)
+        self.assertAlmostEqual(transcribe_updates[-1], 20.0 + 55.0 * 0.9987)
+
+
 class GenerateVideoSummaryCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_job_does_not_start_preprocessing(self) -> None:
         cancellation = GenerationCancellationContext("series-1/video-1")
@@ -285,6 +332,34 @@ class GenerateVideoSummaryCancellationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(transcriber.calls, 1)
             self.assertTrue((output_dir / "transcript.cleaned.json").exists())
             self.assertTrue((output_dir / "summary.json").exists())
+
+
+class CancelMirrorPollingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mirror_polls_reporter_every_quarter_second(self) -> None:
+        from backend.video_summary.generation.usecases import generate_summary
+
+        class Reporter:
+            cancelled = False
+
+            def is_cancel_requested(self) -> bool:
+                return self.cancelled
+
+        cancellation = GenerationCancellationContext("job-1")
+        reporter = Reporter()
+        intervals: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def fake_sleep(seconds: float) -> None:
+            intervals.append(seconds)
+            if len(intervals) == 3:
+                reporter.cancelled = True
+            await real_sleep(0)
+
+        with patch.object(generate_summary.asyncio, "sleep", new=fake_sleep):
+            await generate_summary._mirror_progress_cancellation(reporter, cancellation)
+
+        self.assertEqual(intervals, [0.25, 0.25, 0.25])
+        self.assertTrue(cancellation.cancel_requested)
 
 
 async def _fake_to_thread(func, *args, **kwargs):

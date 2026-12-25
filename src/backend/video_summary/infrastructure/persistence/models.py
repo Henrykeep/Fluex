@@ -291,6 +291,7 @@ class Job(TimestampedRow, Base):
         UniqueConstraint("parent_job_id", "resource_type", "resource_id", "operation", name="uq_jobs_parent_resource_operation"),
         Index("ix_jobs_claim", "status", "lease_expires_at", "created_at"),
         Index("ix_jobs_workspace_created", "workspace_id", "created_at"),
+        Index("ix_jobs_resource_created", "workspace_id", "resource_id", "operation", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True)
