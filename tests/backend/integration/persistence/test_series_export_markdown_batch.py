@@ -97,6 +97,17 @@ def _statement_budgets():
     return {"summary": 2, "transcript": 3, "mixed": 3, "knowledge-cards": 2, "notes": 2}
 
 
+def _missing_detail(kind, series_id, video_id):
+    """与对应逐视频导出端点的 404 detail 文案。"""
+    return {
+        "summary": f"summary markdown not found for video '{series_id}/{video_id}'",
+        "transcript": f"transcript not found for video '{series_id}/{video_id}'",
+        "mixed": f"summary not found for video '{series_id}/{video_id}'",
+        "knowledge-cards": f"knowledge cards not found for video '{series_id}/{video_id}'",
+        "notes": f"notes not found for video '{series_id}/{video_id}'",
+    }[kind]
+
+
 def test_series_export_markdown_matches_per_video_exports(stored_video, mysql_sessions):
     workspace, series_id, video_id = stored_video
     control = SqlControlPlaneRepository(mysql_sessions)
@@ -120,7 +131,7 @@ def test_series_export_markdown_matches_per_video_exports(stored_video, mysql_se
         empty = by_id[empty_video_id]
         assert empty.status == "missing"
         assert empty.markdown is None
-        assert f"for video '{series_id}/{empty_video_id}'" in empty.error
+        assert empty.error == _missing_detail(kind, series_id, empty_video_id)
         transcript_only = by_id[transcript_only_id]
         if kind == "transcript":
             # transcript.md 只要求转写存在，与总结是否生成无关。
@@ -128,6 +139,7 @@ def test_series_export_markdown_matches_per_video_exports(stored_video, mysql_se
             assert transcript_only.markdown == _per_video_markdown(workspace, series_id, transcript_only_id, kind)
         else:
             assert transcript_only.status == "missing"
+            assert transcript_only.error == _missing_detail(kind, series_id, transcript_only_id)
         # 每类导出固定条数的系列级 SELECT，与视频数量无关。
         selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
         assert len(selects) == budget, (kind, selects)

@@ -392,7 +392,8 @@ class RenderSeriesExportMarkdown:
 
     def _summary_item(self, series_id: str, video: LibraryVideoCardDTO, summary: VideoSummaryDTO | None) -> SeriesExportMarkdownItem:
         if summary is None:
-            return self._missing(video, f"summary not found for video '{series_id}/{video.id}'")
+            # 与逐视频 summary.md 导出端点的 404 detail 保持一致。
+            return self._missing(video, f"summary markdown not found for video '{series_id}/{video.id}'")
         return self._exported(video, render_markdown(summary.summary))
 
     def _mixed_item(self, series_id: str, video: LibraryVideoCardDTO, export_kind: str,
