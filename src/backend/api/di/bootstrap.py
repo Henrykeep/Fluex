@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace, field
 from sqlalchemy.orm import Session, sessionmaker
 from backend.core.concurrency import RequestLimiter
 from filelock import FileLock
-from backend.video_summary.infrastructure.persistence.control_plane_repository import ControlPlaneConflictError
 from pathlib import Path
 import httpx
 
@@ -593,36 +592,26 @@ def build_workspace_services(
             if not sources[video.id] and not (video.is_linked or video.status == "linked"):
                 raise MediaSourceUnavailableError(f"视频「{video.title}」的原媒体不可用，请重新上传后再处理。")
         progress_step = max(1, len(pending) // 8)
-        for index, video in enumerate(pending, start=1):
-            reporter.raise_if_cancelled()
+        requests = []
+        for video in pending:
             has_source = sources[video.id]
             child_operation = (
                 "process_agent_video"
                 if not has_source and (video.is_linked or video.status == "linked")
                 else ("generate_summary" if processing_mode == "summary" else "generate_transcript")
             )
-            try:
-                child = job_repository.submit(
-                    workspace_id=claim.workspace_id,
-                    resource_type="video",
-                    resource_id=video.id,
-                    operation=child_operation,
-                    request_payload={
-                        "series_id": series_id,
-                        "video_id": video.id,
-                        "processing_mode": processing_mode,
-                        "transcript_enhancement_enabled": payload.get("transcript_enhancement_enabled"),
-                        "use_saved_manual_transcript": True,
-                    },
-                    active_key=f"video:{video.id}:{child_operation}",
-                    idempotency_scope_id=claim.id,
-                    idempotency_key=f"{video.id}:{child_operation}",
-                    parent_job_id=claim.id,
-                )
-                if not child.created:
-                    reporter.update("queue", index / max(1, len(pending)) * 100.0, f"视频已有任务，跳过：{video.title}")
-                    continue
-            except ControlPlaneConflictError:
+            requests.append((video.id, child_operation, {
+                "series_id": series_id,
+                "video_id": video.id,
+                "processing_mode": processing_mode,
+                "transcript_enhancement_enabled": payload.get("transcript_enhancement_enabled"),
+                "use_saved_manual_transcript": True,
+            }))
+        reporter.raise_if_cancelled()
+        children = job_repository.submit_series_children(parent_claim=claim, children=requests)
+        for index, (video, child) in enumerate(zip(pending, children), start=1):
+            reporter.raise_if_cancelled()
+            if not child.created:
                 reporter.update("queue", index / max(1, len(pending)) * 100.0, f"视频已有任务，跳过：{video.title}")
                 continue
             if index == 1 or index == len(pending) or index % progress_step == 0:

@@ -6,14 +6,16 @@ from contextlib import nullcontext
 import secrets
 import hashlib
 import logging
-from dataclasses import dataclass, asdict
-from datetime import datetime, timedelta
+from dataclasses import dataclass, asdict, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import (
+    ControlPlaneConflictError,
     SqlControlPlaneRepository,
     SubmittedJob,
 )
@@ -24,7 +26,7 @@ from backend.core.request_context import get_workspace_context
 from backend.video_summary.infrastructure.persistence.models import Job, JobAttempt, JobEvent, Workspace, Video, Series, VideoContentState, IdempotencyKey, OutboxEvent
 from backend.core.preferences import current_preferences
 from backend.shared.llm.usage import MySqlLlmUsageStore, LlmUsageTotals
-from backend.video_summary.infrastructure.persistence.execution_context import JobLeaseLostError
+from backend.video_summary.infrastructure.persistence.execution_context import JobLeaseLostError, require_execution_lease
 from backend.video_summary.infrastructure.persistence.job_queue import estimate_seconds
 
 
@@ -201,6 +203,233 @@ class SqlJobRepository:
         if not submitted.created:
             self._release_reservation(reservation, "existing job reused")
         return submitted
+
+    def submit_series_children(
+        self,
+        *,
+        parent_claim: ClaimedJob,
+        children: list[tuple[str, str, dict[str, Any]]],
+    ) -> list[SubmittedJob]:
+        """一次事务内提交系列批量的全部视频子任务。
+
+        与逐任务调用 ``submit`` 语义一致：幂等键命中返回既有任务、已有活跃任务跳过、
+        每个子任务携带相同的用量估算与执行上下文；但幂等读取、活跃任务读取、
+        用量读取与三张表的写入都按批完成，语句数不再随视频数线性增长。
+        """
+        if not children:
+            return []
+        context = get_workspace_context()
+        if context is None:
+            # 工作线程之外（如直接调用）沿用逐任务提交的旧行为。
+            return [self._submit_series_child(parent_claim, child) for child in children]
+        parent_id = parent_claim.id
+        workspace_id = parent_claim.workspace_id
+        if context.workspace_id != workspace_id:
+            raise ValueError("request WorkspaceContext does not own the submitted Job.")
+        from backend.video_summary.infrastructure.persistence.control_plane_repository import _request_hash
+        scope_id = hashlib.sha256((parent_id + ":" + context.actor_id).encode()).hexdigest()
+        preferences = current_preferences()
+        prepared = []
+        for video_id, operation, request_payload in children:
+            payload = {key: value for key, value in request_payload.items()
+                       if key not in {"_quota_reservation", "_execution_context", "_user_preferences", "_usage_estimate"}}
+            payload["_execution_context"] = {"actor_id": context.actor_id, "request_id": context.request_id}
+            if preferences is not None:
+                payload["_user_preferences"] = preferences
+            prepared.append({
+                "video_id": video_id,
+                "operation": operation,
+                "payload": payload,
+                "active_key": f"video:{video_id}:{operation}",
+                "idempotency_key": f"{video_id}:{operation}",
+                "job_id": new_ulid(),
+            })
+        keys = [item["idempotency_key"] for item in prepared]
+        video_ids = sorted({item["video_id"] for item in prepared})
+        operations = tuple(sorted({item["operation"] for item in prepared}))
+        try:
+            with self._session_factory.begin() as session:
+                require_execution_lease(session, workspace_id)
+                idempotent: dict[str, IdempotencyKey] = {}
+                expired_keys: list[str] = []
+                for record, now in session.execute(
+                    select(IdempotencyKey, func.now())
+                    .where(IdempotencyKey.scope_id == scope_id, IdempotencyKey.key.in_(keys))
+                    .with_for_update()
+                ).all():
+                    if record.expires_at <= now:
+                        expired_keys.append(record.key)
+                    else:
+                        idempotent[record.key] = record
+                existing_status = dict(session.execute(
+                    select(Job.id, Job.status)
+                    .where(Job.id.in_([record.job_id for record in idempotent.values()]))
+                ).all()) if idempotent else {}
+                active: dict[tuple[str, str], tuple[str, str]] = {}
+                for job_id, resource_id, operation, status in session.execute(
+                    select(Job.id, Job.resource_id, Job.operation, Job.status)
+                    .where(
+                        Job.workspace_id == workspace_id,
+                        Job.resource_id.in_(video_ids),
+                        Job.operation.in_(operations),
+                        Job.status.in_(_ACTIVE_JOB_STATUSES),
+                    )
+                    .order_by(Job.created_at.desc(), Job.id.desc())
+                ).all():
+                    active.setdefault((resource_id, operation), (job_id, status))
+                parent = session.scalar(select(Job).where(Job.id == parent_id).with_for_update())
+                if parent is None or parent.workspace_id != workspace_id:
+                    raise ValueError("parent_job_id must reference a Job in the same Workspace.")
+                if parent.cancel_requested_at is not None:
+                    raise ControlPlaneConflictError("Parent batch has been cancelled.")
+                if expired_keys:
+                    session.execute(delete(IdempotencyKey).where(
+                        IdempotencyKey.scope_id == scope_id, IdempotencyKey.key.in_(expired_keys)))
+                results: list[SubmittedJob | None] = []
+                to_create = []
+                for item in prepared:
+                    record = idempotent.get(item["idempotency_key"])
+                    if record is not None:
+                        if record.request_hash != _request_hash(item["payload"]):
+                            # 幂等键复用冲突在逐任务路径中会被调度循环当作“已有任务”跳过。
+                            results.append(SubmittedJob(id=record.job_id, created=False,
+                                                        status=existing_status.get(record.job_id, "queued")))
+                        else:
+                            if record.job_id not in existing_status:
+                                raise RuntimeError("Idempotency record references a missing job.")
+                            results.append(SubmittedJob(id=record.job_id, created=False,
+                                                        status=existing_status[record.job_id]))
+                        continue
+                    active_hit = active.get((item["video_id"], item["operation"]))
+                    if active_hit is not None:
+                        results.append(SubmittedJob(id=active_hit[0], created=False, status=active_hit[1]))
+                        continue
+                    to_create.append(item)
+                    results.append(None)
+                if to_create:
+                    to_create_ids = sorted({item["video_id"] for item in to_create})
+                    videos = {row.id: row for row in session.execute(
+                        select(Video.id, Video.series_id, Video.deleted_at)
+                        .where(Video.id.in_(to_create_ids)).with_for_update()
+                    ).all()}
+                    series_by_id = {row.id: row for row in session.execute(
+                        select(Series.id, Series.workspace_id, Series.deleted_at)
+                        .where(Series.id.in_(sorted({row.series_id for row in videos.values() if row.series_id})))
+                        .with_for_update()
+                    ).all()}
+                    for item in to_create:
+                        video = videos.get(item["video_id"])
+                        series = series_by_id.get(video.series_id) if video is not None else None
+                        if (video is None or video.deleted_at is not None or series is None
+                                or series.workspace_id != workspace_id or series.deleted_at is not None):
+                            raise LookupError("video not found in workspace")
+                    durations = {row.id: (row.duration_ms, row.transcript_version) for row in session.execute(
+                        select(Video.id, Video.duration_ms, VideoContentState.transcript_version)
+                        .join(Series, Video.series_id == Series.id)
+                        .outerjoin(VideoContentState, VideoContentState.video_id == Video.id)
+                        .where(Series.workspace_id == context.workspace_id,
+                               Video.deleted_at.is_(None), Video.id.in_(to_create_ids))
+                    ).all()}
+                    incoming, outgoing = self._token_estimate() if self._token_estimate is not None else (None, None)
+                    profile = (current_preferences() or {}).get("model_profile")
+                    prefers_multimodal = bool((current_preferences() or {}).get("ai_summary_multimodal_enabled"))
+                    expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+                    jobs: list[Job] = []
+                    events: list[JobEvent] = []
+                    idempotency_rows: list[IdempotencyKey] = []
+                    for item in to_create:
+                        payload = item["payload"]
+                        operation = item["operation"]
+                        processing_mode = payload.get("processing_mode")
+                        multimodal = processing_mode != "transcript" and (
+                            self._multimodal_estimate() if self._multimodal_estimate is not None else prefers_multimodal)
+                        child_operation = operation if operation not in {None, "generate_series_batch", "process_agent_video"} else (
+                            "generate_transcript" if processing_mode == "transcript" else "generate_summary")
+                        include_artifacts = child_operation == "generate_summary" and processing_mode != "transcript"
+                        duration_ms, transcript_version = durations.get(item["video_id"], (None, None))
+                        duration_seconds = duration_ms / 1000 if duration_ms is not None else None
+                        estimate = UsageEstimate(
+                            units=1,
+                            operation_id=f"{item['job_id']}:{item['video_id']}",
+                            operation=child_operation,
+                            model_profile=profile,
+                            multimodal_enabled=multimodal,
+                            duration_seconds=duration_seconds,
+                            input_tokens=incoming,
+                            output_tokens=outgoing,
+                            transcript_available=transcript_version is not None and transcript_version > 0,
+                            artifacts=self.estimate_auto_artifacts(
+                                f"{item['job_id']}:{item['video_id']}", profile, duration_seconds,
+                            ) if include_artifacts else (),
+                        )
+                        if payload.get("manual_transcript") is not None:
+                            estimate = replace(estimate, transcript_available=True)
+                        if self._usage_estimator is not None and estimate.units:
+                            estimate = self._usage_estimator(context, "video", item["video_id"], operation, estimate)
+                        payload["_usage_estimate"] = asdict(estimate)
+                        jobs.append(Job(
+                            id=item["job_id"],
+                            workspace_id=workspace_id,
+                            parent_job_id=parent_id,
+                            resource_type="video",
+                            resource_id=item["video_id"],
+                            operation=operation,
+                            status="queued",
+                            request_payload=payload,
+                            actor_id=payload.get("_execution_context", {}).get("actor_id"),
+                            accounting_status="none",
+                            active_key=item["active_key"],
+                        ))
+                        events.append(JobEvent(
+                            id=new_ulid(),
+                            job_id=item["job_id"],
+                            sequence=1,
+                            stage="queued",
+                            progress=0.0,
+                            detail="任务已进入队列",
+                        ))
+                        idempotency_rows.append(IdempotencyKey(
+                            id=new_ulid(),
+                            scope_id=scope_id,
+                            key=item["idempotency_key"],
+                            request_hash=_request_hash(payload),
+                            job_id=item["job_id"],
+                            expires_at=expires_at,
+                        ))
+                    session.add_all(jobs)
+                    session.flush()
+                    session.add_all(events)
+                    session.add_all(idempotency_rows)
+                created = iter(item["job_id"] for item in to_create)
+                return [result if result is not None else
+                        SubmittedJob(id=next(created), created=True, status="queued") for result in results]
+        except ControlPlaneConflictError:
+            # 父任务在派发期间被取消：逐任务路径同样为每个子任务返回“未创建”，由调度循环跳过。
+            return [SubmittedJob(id=parent_id, created=False, status="cancelled") for _ in children]
+        except IntegrityError:
+            # 并发写入撞上唯一约束时回退逐任务提交，由它按既有规则区分复用与跳过。
+            return [self._submit_series_child(parent_claim, child) for child in children]
+
+    def _submit_series_child(
+        self,
+        parent_claim: ClaimedJob,
+        child: tuple[str, str, dict[str, Any]],
+    ) -> SubmittedJob:
+        video_id, operation, request_payload = child
+        try:
+            return self.submit(
+                workspace_id=parent_claim.workspace_id,
+                resource_type="video",
+                resource_id=video_id,
+                operation=operation,
+                request_payload=request_payload,
+                active_key=f"video:{video_id}:{operation}",
+                idempotency_scope_id=parent_claim.id,
+                idempotency_key=f"{video_id}:{operation}",
+                parent_job_id=parent_claim.id,
+            )
+        except ControlPlaneConflictError:
+            return SubmittedJob(id=parent_claim.id, created=False, status="cancelled")
 
     def request_index_refresh(self, workspace_id: str, *, action: str = "refresh_all",
         series_id: str | None = None, video_id: str | None = None) -> None:
