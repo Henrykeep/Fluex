@@ -400,6 +400,12 @@ class VideoSeriesBackendClient:
             await asyncio.sleep(PROCESS_POLL_INTERVAL_SECONDS)
 
     async def _get_series(self, series_id: str) -> dict[str, Any]:
+        """读取单个系列；旧后端没有单系列端点时回退到库列表扫描。"""
+        try:
+            return await self._request_json("GET", f"/api/series/{self._path_segment(series_id)}")
+        except BackendApiError as error:
+            if error.status_code != 404:
+                raise
         library = await self._request_json("GET", "/api/videos")
         for series in library.get("series", []):
             if series.get("id") == series_id:

@@ -38,6 +38,7 @@ from backend.api.schemas.contracts import (
     UpdateVideoTranscriptRequest,
 )
 from backend.api.schemas.responses import (
+    SeriesResponse,
     VideoChapterCardsResponse,
     VideoKnowledgeCardsResponse,
     VideoLibraryResponse,
@@ -86,6 +87,19 @@ def list_videos(container: WorkspaceServicesDep) -> VideoLibraryResponse:
     """
     library = container.list_video_library.run()
     return VideoLibraryResponse.from_model(library)
+
+
+@router.get("/api/series/{series_id}", response_model=SeriesResponse)
+def get_series(series_id: str, container: WorkspaceServicesDep) -> SeriesResponse:
+    """GET /api/series/{series_id} — 读取单个已发布系列及其视频卡片。
+
+    单系列读取只执行一次系列级查询，不随库内其他系列数量增长；
+    MCP 客户端据此在一次状态轮询中避免加载整个视频库。
+    """
+    series = container.linked_series_workspace.get_series(series_id)
+    if series is None:
+        raise HTTPException(status_code=404, detail=f"series not found '{series_id}'")
+    return SeriesResponse.from_model(series)
 
 
 @router.get("/api/videos/{series_id}/{video_id}/summary")

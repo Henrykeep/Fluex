@@ -443,10 +443,11 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
 
         result = await client.get_series_status("agent-1")
 
-        self.assertEqual([path for path, _query in seen], ["/api/videos",
+        # 单系列端点不存在（mock 返回 404）时回退到库列表扫描，再接批量状态查询。
+        self.assertEqual([path for path, _query in seen], ["/api/series/agent-1", "/api/videos",
             "/api/series/agent-1/generate/status", "/api/series/agent-1/generate/video-statuses"])
-        self.assertIn("video_ids=BV1", seen[2][1])
-        self.assertIn("video_ids=BV2", seen[2][1])
+        self.assertIn("video_ids=BV1", seen[3][1])
+        self.assertIn("video_ids=BV2", seen[3][1])
         self.assertEqual([item["id"] for item in result["videos"]], ["BV1", "BV2"])
         self.assertEqual(result["videos"][0]["generation"]["status"], "running")
         self.assertEqual(result["videos"][0]["generation"]["progress"], 40.0)
@@ -474,9 +475,40 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
 
         result = await client.get_series_status("agent-1")
 
-        self.assertEqual(seen, ["/api/videos", "/api/series/agent-1/generate/status",
+        self.assertEqual(seen, ["/api/series/agent-1", "/api/videos", "/api/series/agent-1/generate/status",
             "/api/series/agent-1/generate/video-statuses", "/api/videos/agent-1/BV1/generate/status"])
         self.assertEqual(result["videos"][0]["generation"]["status"], "queued")
+
+    async def test_get_series_status_reads_the_single_series_endpoint(self) -> None:
+        seen_paths: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen_paths.append(request.url.path)
+            if request.url.path == "/api/series/agent-1":
+                return httpx.Response(200, json={
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": True}],
+                    "is_linked": False, "is_agent_managed": True, "source_url": "", "kind": "standard",
+                })
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"task_id": "series/agent-1", "snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                return httpx.Response(200, json={"items": [
+                    {"video_id": "BV1", "task_id": "agent-1/BV1", "job_id": "job-1",
+                     "snapshot": {"status": "running", "progress": 40.0}},
+                ]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.get_series_status("agent-1")
+
+        # 单系列端点可用时不再加载整个视频库。
+        self.assertNotIn("/api/videos", seen_paths)
+        self.assertEqual(seen_paths[0], "/api/series/agent-1")
+        self.assertEqual(result["title"], "Series")
+        self.assertTrue(result["is_agent_managed"])
+        self.assertEqual(result["videos"][0]["generation"]["status"], "running")
 
     async def test_get_series_status_reads_videos_missing_from_the_batch_response(self) -> None:
         seen: list[str] = []

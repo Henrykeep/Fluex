@@ -57,6 +57,27 @@ def _client(workspace) -> tuple[TestClient, _SubmitOnlyJobRepository]:
     return TestClient(create_app(container)), repository
 
 
+def test_series_detail_reads_only_the_requested_series():
+    series = _series()
+    client, _repository = _client(SimpleNamespace(
+        get_series=lambda series_id: series if series_id == series.id else None,
+    ))
+
+    response = client.get("/api/series/series-1")
+
+    # 单系列端点只读目标系列；整库列表在 _client 里被替换为一调用即失败的替身。
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"] == "series-1"
+    assert [video["id"] for video in payload["videos"]] == ["video-1", "video-2"]
+    assert payload["is_linked"] is False
+    assert payload["kind"] == "standard"
+
+    missing = client.get("/api/series/missing")
+
+    assert missing.status_code == 404
+
+
 def test_series_generate_preflight_uses_the_scoped_series_read():
     series = _series()
     workspace = SimpleNamespace(
