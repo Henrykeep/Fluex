@@ -404,7 +404,8 @@ class VideoSeriesBackendClient:
         try:
             return await self._request_json("GET", f"/api/series/{self._path_segment(series_id)}")
         except BackendApiError as error:
-            if error.status_code != 404:
+            # 旧后端该路径只有 DELETE/PATCH，GET 会返回 405；与新后端 404 一样回退到库列表扫描。
+            if error.status_code not in {404, 405}:
                 raise
         library = await self._request_json("GET", "/api/videos")
         for series in library.get("series", []):

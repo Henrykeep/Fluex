@@ -574,6 +574,50 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("video_ids=BV3", seen_queries[1])
         self.assertEqual([item["generation"]["status"] for item in result["videos"]], ["idle", "idle", "idle"])
 
+    async def test_get_series_status_falls_back_when_the_single_series_route_rejects_get(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/series/agent-1":
+                # 旧后端该路径只注册了 DELETE/PATCH，GET 返回 405。
+                return httpx.Response(405, json={"detail": "method not allowed"})
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": True}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                return httpx.Response(200, json={"items": [
+                    {"video_id": "BV1", "task_id": "agent-1/BV1", "snapshot": {"status": "idle"}}]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.get_series_status("agent-1")
+
+        self.assertEqual(seen, ["/api/series/agent-1", "/api/videos",
+            "/api/series/agent-1/generate/status", "/api/series/agent-1/generate/video-statuses"])
+        self.assertEqual(result["title"], "Series")
+        self.assertTrue(result["videos"][0]["processed"])
+
+    async def test_get_series_status_propagates_server_errors_from_the_single_series_route(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/series/agent-1":
+                return httpx.Response(500, json={"detail": "boom"})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+        with self.assertRaises(BackendApiError):
+            await client.get_series_status("agent-1")
+
+        self.assertNotIn("/api/videos", seen)
+
     async def test_get_series_status_keeps_earlier_chunks_when_a_later_chunk_is_missing(self) -> None:
         seen_queries: list[str] = []
 
