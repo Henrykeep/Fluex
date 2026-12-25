@@ -12,7 +12,7 @@ from sqlalchemy import event,select,text
 from backend.core.ids import new_ulid
 from backend.core.context import WorkspaceContext
 from backend.core.request_context import bind_workspace_context
-from backend.core.preferences import bind_user_preferences
+from backend.core.preferences import AUTO_ARTIFACT_OPERATIONS,bind_user_preferences
 from backend.core.metering import bind_resource_budget
 from backend.core.quota import QuotaReservation
 from backend.core.chat_queue import SqlChatQueue,ChatQueueFull,ChatRequestCancelled
@@ -533,3 +533,58 @@ def test_series_batch_accounting_reads_usage_and_durations_once(stored_video,mys
         stop()
     assert guard.settled==[actual]
     assert [item for item in statements if "FROM llm_usage" in item]==[]
+
+
+def test_series_batch_accounting_keeps_artifact_usage_separate(stored_video,mysql_sessions):
+    workspace,series,_video=stored_video
+    context=WorkspaceContext(workspace.workspace_id,new_ulid(),new_ulid())
+    control=SqlControlPlaneRepository(mysql_sessions)
+    video_ids=[control.create_video(series_id=series,title=f'Artifact V{index}',source_kind='local') for index in range(2)]
+    with mysql_sessions.begin() as session:
+        for video_id in video_ids:
+            session.get(Video,video_id).duration_ms=60000
+    guard=_SettlingGuard()
+    repository=SqlJobRepository(mysql_sessions,quota_guard=guard)
+    with bind_workspace_context(context),bind_user_preferences({}):
+        parent=repository.submit(workspace_id=context.workspace_id,resource_type='series',resource_id=series,
+            operation='generate_series_batch',request_payload={'processing_mode':'summary'},
+            active_key='batch:'+series,idempotency_scope_id=None,idempotency_key=None)
+    with bind_workspace_context(context),bind_user_preferences({'auto_generate_artifacts':['mindmap']}):
+        children=[repository.submit(workspace_id=context.workspace_id,resource_type='video',resource_id=video_id,
+            operation='generate_summary',request_payload={'series_id':series,'video_id':video_id},
+            active_key='child:'+video_id,idempotency_scope_id=None,idempotency_key=None,parent_job_id=parent.id)
+            for video_id in video_ids]
+    store=MySqlLlmUsageStore(mysql_sessions)
+    with bind_workspace_context(context):
+        for child,incoming,outgoing,artifact_in,artifact_out in [
+            (children[0],10,2,20,5),(children[1],15,3,7,1)]:
+            with bind_resource_budget(None,child.id):
+                store.record(LlmUsageRecord(datetime.now(timezone.utc),'generation','openai','','model',incoming,outgoing,incoming+outgoing))
+            with bind_resource_budget(None,f'{child.id}:mindmap'):
+                store.record(LlmUsageRecord(datetime.now(timezone.utc),'generation','openai','','model',artifact_in,artifact_out,artifact_in+artifact_out))
+    with mysql_sessions.begin() as session:
+        session.get(Job,children[0].id).status='succeeded'
+        failed_child=session.get(Job,children[1].id);failed_child.status='failed';failed_child.failure_code='generation_failed'
+        # 任一子任务失败时收尾会把父任务标为 failed，计费仍按已产出用量结算。
+        row=session.get(Job,parent.id);row.status='failed';row.failure_code='child_generation_failed'
+
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+
+    assert len([item for item in statements if "FROM llm_usage" in item])==1
+    assert len(guard.settled)==1
+    actual=guard.settled[0]
+    # 父合计 = 父任务 + 全部子任务（含失败子任务 15/3）的用量，不含任何自动产物用量；
+    # units 与 children 只覆盖成功子任务，duration 只按已完成视频求和。
+    assert (actual.units,actual.input_tokens,actual.output_tokens,actual.duration_seconds)==(1,25,5,60.0)
+    assert actual.artifacts==()
+    assert len(actual.children)==1
+    child_record=actual.children[0]
+    assert (child_record.operation_id,child_record.input_tokens,child_record.output_tokens)==(children[0].id,10,2)
+    assert [(item.operation_id,item.operation,item.units,item.input_tokens,item.output_tokens)
+        for item in child_record.artifacts]==[
+        (f'{children[0].id}:mindmap',AUTO_ARTIFACT_OPERATIONS['mindmap'],1,20,5)]
+    assert repository.get(parent.id).accounting_status=='settled'

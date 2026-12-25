@@ -586,7 +586,8 @@ class SqlJobRepository:
                 totals = LlmUsageTotals(*(sum(getattr(item, name) for item in cached)
                     for name in ("prompt_tokens", "completion_tokens", "total_tokens")))
             else:
-                # 子任务 workspace/actor 不一致的极少数场景：按父任务口径单独聚合，保持原语义。
+                # 子任务由同一请求上下文创建，workspace/actor 与父一致，常规路径不可达；
+                # 保留回退以兼容历史数据，按父任务口径单独聚合，保持原语义。
                 totals = store.total(range_key="all", workspace_id=job.workspace_id,
                     actor_id=job.actor_id, operation_ids=operation_ids)
         else:
