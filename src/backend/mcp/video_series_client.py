@@ -181,14 +181,8 @@ class VideoSeriesBackendClient:
             "GET",
             f"/api/series/{self._path_segment(series_id)}/generate/status",
         )
-        video_items = []
-        for video in videos:
-            video_id = str(video.get("id", ""))
-            generation = await self._request_json(
-                "GET",
-                f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/generate/status",
-            )
-            video_items.append(_video_status(video, generation))
+        generations = await self._video_generation_statuses(series_id, videos)
+        video_items = [_video_status(video, generations[str(video.get("id", ""))]) for video in videos]
         completion_field = "has_transcript" if processing_mode == "transcript" else "processed"
         return {
             "series_id": series["id"],
@@ -325,6 +319,30 @@ class VideoSeriesBackendClient:
             "failed_count": sum(1 for item in items if item["status"] != "exported"),
             "items": items,
         }
+
+    async def _video_generation_statuses(self, series_id: str, videos: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """一次批量取回各视频的生成状态包；后端无批量端点或缺少条目时逐视频回退。"""
+        statuses: dict[str, dict[str, Any]] = {}
+        pending = [str(video.get("id", "")) for video in videos]
+        if pending:
+            try:
+                payload = await self._request_json(
+                    "GET",
+                    f"/api/series/{self._path_segment(series_id)}/generate/video-statuses",
+                    params={"video_ids": pending},
+                )
+            except BackendApiError as error:
+                if error.status_code != 404:
+                    raise
+            else:
+                statuses = {str(item.get("video_id", "")): item for item in payload.get("items", [])}
+            pending = [video_id for video_id in pending if video_id not in statuses]
+        for video_id in pending:
+            statuses[video_id] = await self._request_json(
+                "GET",
+                f"/api/videos/{self._path_segment(series_id)}/{self._path_segment(video_id)}/generate/status",
+            )
+        return statuses
 
     def read_export_resource(self, date: str, filename: str) -> str:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):

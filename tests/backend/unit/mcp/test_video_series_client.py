@@ -416,6 +416,95 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"status": "deleted", "series_id": "agent/a"}, result)
 
 
+    async def test_get_series_status_reads_all_video_statuses_in_one_batch_request(self) -> None:
+        seen: list[tuple[str, str]] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.path, request.url.query.decode("ascii")))
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": False},
+                               {"id": "BV2", "title": "Two", "processed": True}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"task_id": "series/agent-1", "snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                return httpx.Response(200, json={"items": [
+                    {"video_id": "BV1", "task_id": "agent-1/BV1", "job_id": "job-1",
+                     "snapshot": {"status": "running", "stage": "summarize", "progress": 40.0}},
+                    {"video_id": "BV2", "task_id": "agent-1/BV2", "snapshot": {"status": "idle"}},
+                ]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.get_series_status("agent-1")
+
+        self.assertEqual([path for path, _query in seen], ["/api/videos",
+            "/api/series/agent-1/generate/status", "/api/series/agent-1/generate/video-statuses"])
+        self.assertIn("video_ids=BV1", seen[2][1])
+        self.assertIn("video_ids=BV2", seen[2][1])
+        self.assertEqual([item["id"] for item in result["videos"]], ["BV1", "BV2"])
+        self.assertEqual(result["videos"][0]["generation"]["status"], "running")
+        self.assertEqual(result["videos"][0]["generation"]["progress"], 40.0)
+        self.assertFalse(result["videos"][0]["processed"])
+        self.assertTrue(result["videos"][1]["processed"])
+
+    async def test_get_series_status_falls_back_to_per_video_reads_without_the_batch_route(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": False}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"snapshot": {"status": "idle"}})
+            if request.url.path == "/api/videos/agent-1/BV1/generate/status":
+                return httpx.Response(200, json={"task_id": "agent-1/BV1", "job_id": "job-1",
+                    "snapshot": {"status": "queued", "progress": 0.0}})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.get_series_status("agent-1")
+
+        self.assertEqual(seen, ["/api/videos", "/api/series/agent-1/generate/status",
+            "/api/series/agent-1/generate/video-statuses", "/api/videos/agent-1/BV1/generate/status"])
+        self.assertEqual(result["videos"][0]["generation"]["status"], "queued")
+
+    async def test_get_series_status_reads_videos_missing_from_the_batch_response(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": False},
+                               {"id": "BV2", "title": "Two", "processed": False}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                return httpx.Response(200, json={"items": [
+                    {"video_id": "BV1", "task_id": "agent-1/BV1", "snapshot": {"status": "idle"}}]})
+            if request.url.path == "/api/videos/agent-1/BV2/generate/status":
+                return httpx.Response(200, json={"snapshot": {"status": "running", "progress": 10.0}})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.get_series_status("agent-1")
+
+        self.assertIn("/api/videos/agent-1/BV2/generate/status", seen)
+        self.assertNotIn("/api/videos/agent-1/BV1/generate/status", seen)
+        self.assertEqual(result["videos"][1]["generation"]["status"], "running")
+
+
 class VideoSeriesStatusAggregationTests(unittest.TestCase):
     def test_overall_status_does_not_report_completed_while_videos_are_still_running(self) -> None:
         status = _overall_status(

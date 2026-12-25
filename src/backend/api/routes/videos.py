@@ -16,9 +16,9 @@ from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from backend.api.adapters.job_status import durable_status
+from backend.api.adapters.job_status import durable_status, durable_status_batch
 
-from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep
@@ -1750,6 +1750,46 @@ async def stream_series_generation_progress(series_id: str, container: Workspace
             await asyncio.sleep(0.5)
             payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+
+@router.get("/api/series/{series_id}/generate/video-statuses")
+def get_series_video_generation_statuses(
+    series_id: str,
+    container: WorkspaceServicesDep,
+    job_repository: JobRepositoryDep,
+    video_ids: list[str] = Query(default=[]),
+) -> dict[str, object]:
+    """GET /api/series/{series_id}/generate/video-statuses — 一次返回系列内多个视频的生成状态快照。
+
+    MCP 工具轮询系列处理进度时原先逐视频请求 `generate/status`，请求数随视频数线性增长。
+    这里用一次批量任务读取返回同样的单视频快照；只包含该系列可见的视频，
+    `video_ids` 为空表示全部可见视频，未知 id 忽略。没有持久任务的视频回退到内存进度快照，
+    与单视频端点的返回结构一致。
+
+    Args:
+        series_id: 系列 ID。
+        container: FastAPI 依赖注入的 API 容器。
+        job_repository: 任务仓库。
+        video_ids: 可选，只返回这些视频的状态。
+
+    Returns:
+        {"items": [{"video_id", "task_id", "job_id"?, "snapshot"}]}
+    """
+    visible = container.linked_series_workspace.list_active_video_ids(series_id)
+    selected = [video_id for video_id in dict.fromkeys(video_ids) if video_id in visible] if video_ids else sorted(visible)
+    statuses = durable_status_batch(job_repository, workspace_id=container.workspace_id, resource_ids=selected,
+        operations=("generate_summary", "generate_transcript", "process_agent_video"))
+    items = []
+    for video_id in selected:
+        task_id = _build_task_id(series_id, video_id)
+        snapshot = statuses.get(video_id) or {"status": "idle", "progress": None, "detail": None, "job_id": None}
+        if snapshot["job_id"] is not None:
+            items.append({"video_id": video_id, "task_id": task_id,
+                "job_id": snapshot["job_id"], "snapshot": snapshot})
+        else:
+            items.append({"video_id": video_id, "task_id": task_id,
+                "snapshot": container.generation_progress_tracker.get_snapshot(task_id).to_dict()})
+    return {"items": items}
 
 
 @router.get("/api/series/{series_id}/generate/status")

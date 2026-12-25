@@ -174,6 +174,50 @@ class GenerationStatusApiTests(unittest.TestCase):
         self.assertEqual(response.json()["job_id"], "job-1")
         self.assertEqual(response.json()["status"], "cancelled")
 
+    def test_series_video_statuses_are_read_in_one_batch(self) -> None:
+        container = _build_container()
+        started_at = datetime(2026, 9, 27, 14, 0, tzinfo=timezone.utc)
+        container = replace(container, job_repository=create_autospec(SqlJobRepository, instance=True, spec_set=True))
+        container.job_repository.latest_for_resources_with_events.return_value = {
+            "video-1": (job_snapshot(id="job-1", resource_id="video-1", started_at=started_at),
+                        {"job-1": [JobEventSnapshot(sequence=1, status="running", stage="summarize",
+                            progress=40.0, detail="Working", occurred_at=started_at + timedelta(seconds=5),
+                            started_at=started_at)]}),
+            "video-2": (None, {}),
+        }
+
+        response = TestClient(create_app(container)).get("/api/series/series-1/generate/video-statuses",
+            params=[("video_ids", "video-1"), ("video_ids", "video-2"), ("video_ids", "video-3")])
+
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertEqual([item["video_id"] for item in items], ["video-1", "video-2"])
+        self.assertEqual(items[0]["job_id"], "job-1")
+        self.assertEqual(items[0]["task_id"], "series-1/video-1")
+        self.assertEqual(items[0]["snapshot"]["status"], "running")
+        self.assertEqual(items[0]["snapshot"]["progress"], 40.0)
+        # 无持久任务的视频回退为内存进度快照，与单视频端点一致。
+        self.assertNotIn("job_id", items[1])
+        self.assertEqual(items[1]["snapshot"]["status"], "idle")
+        container.job_repository.latest_for_resources_with_events.assert_called_once_with(
+            workspace_id="workspace-1", resource_ids=["video-1", "video-2"],
+            operations=("generate_summary", "generate_transcript", "process_agent_video"))
+        container.job_repository.latest_for_resource_with_events.assert_not_called()
+
+    def test_series_video_statuses_default_to_every_visible_video(self) -> None:
+        container = _build_container()
+        container = replace(container, job_repository=create_autospec(SqlJobRepository, instance=True, spec_set=True))
+        container.job_repository.latest_for_resources_with_events.return_value = {
+            "video-1": (None, {}), "video-2": (None, {})}
+
+        response = TestClient(create_app(container)).get("/api/series/series-1/generate/video-statuses")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["video_id"] for item in response.json()["items"]], ["video-1", "video-2"])
+        container.job_repository.latest_for_resources_with_events.assert_called_once_with(
+            workspace_id="workspace-1", resource_ids=["video-1", "video-2"],
+            operations=("generate_summary", "generate_transcript", "process_agent_video"))
+
     def test_video_generate_submits_a_durable_job(self) -> None:
         container = _build_container()
         repository = _FakeJobRepository()
@@ -234,6 +278,7 @@ def _build_container():
     reader.list_series.return_value = library.series
     cards = {video.id: video for video in library.series[0].videos}
     linked_workspace = mock_service(SqlVideoWorkspace)
+    linked_workspace.list_active_video_ids.return_value = {"video-1", "video-2"}
     linked_workspace.get_video_card.side_effect = (
         lambda series_id, video_id: cards.get(video_id) if series_id == "series-1" else None
     )

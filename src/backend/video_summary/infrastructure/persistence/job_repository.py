@@ -951,6 +951,40 @@ class SqlJobRepository:
         history = [_event_snapshot(event, started_at=job.started_at) for _, event in rows if event is not None]
         return _snapshot(job), {job.id: history}
 
+    def latest_for_resources_with_events(
+        self, *, workspace_id: str, resource_ids: list[str], operations: tuple[str, ...]
+    ) -> dict[str, tuple[JobSnapshot | None, dict[str, list[JobEventSnapshot]]]]:
+        """一次读取多个资源各自的最新任务与事件历史，用于系列内逐视频状态快照轮询。"""
+        if not workspace_id or not operations:
+            raise ValueError("workspace_id and operations are required.")
+        if not resource_ids:
+            return {}
+        ranked = (
+            select(Job.id.label("job_id"), Job.resource_id.label("resource_id"),
+                   func.row_number().over(partition_by=Job.resource_id, order_by=Job.created_at.desc()).label("rank"))
+            .where(Job.workspace_id == workspace_id, Job.resource_id.in_(resource_ids), Job.operation.in_(operations))
+            .subquery()
+        )
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(Job, JobEvent)
+                .join(ranked, ranked.c.job_id == Job.id)
+                .outerjoin(JobEvent, JobEvent.job_id == Job.id)
+                .where(ranked.c.rank == 1)
+                .order_by(Job.resource_id, JobEvent.sequence)
+            ).all()
+        loaded: dict[str, tuple[JobSnapshot | None, dict[str, list[JobEventSnapshot]]]] = {
+            resource_id: (None, {}) for resource_id in resource_ids}
+        for job, event in rows:
+            snapshot, histories = loaded[job.resource_id]
+            if snapshot is None:
+                snapshot = _snapshot(job)
+                histories = {job.id: []}
+                loaded[job.resource_id] = (snapshot, histories)
+            if event is not None:
+                histories[job.id].append(_event_snapshot(event, started_at=job.started_at))
+        return loaded
+
     def latest_for_resource_batch_with_events(
         self, *, workspace_id: str, resource_id: str, operations: tuple[str, ...]
     ) -> tuple[JobSnapshot | None, list[JobSnapshot], dict[str, list[JobEventSnapshot]]]:

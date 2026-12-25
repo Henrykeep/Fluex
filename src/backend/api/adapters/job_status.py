@@ -1,6 +1,17 @@
 """Workspace-scoped durable progress used by browser clients."""
 
 
+def durable_status_batch(repository, *, workspace_id: str, resource_ids: list[str], operations: tuple[str, ...]):
+    """一次返回多个资源各自的单资源状态快照；每个快照与 durable_status 的单资源分支逐字段一致。"""
+    if not resource_ids:
+        return {}
+    loaded = repository.latest_for_resources_with_events(
+        workspace_id=workspace_id, resource_ids=list(resource_ids), operations=operations)
+    return {resource_id: (_status_payload(repository, job, (), histories) if job is not None
+                          else {"status": "idle", "progress": None, "detail": None, "job_id": None})
+            for resource_id, (job, histories) in loaded.items()}
+
+
 def durable_status(repository, *, workspace_id: str, resource_id: str, operations: tuple[str, ...], batch: bool = False, job_id: str | None = None):
     children = []
     histories = None
@@ -21,6 +32,11 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
         raise LookupError("generation job not found")
     if job is None:
         return {"status": "idle", "progress": None, "detail": None, "job_id": None}
+    return _status_payload(repository, job, children, histories, batch=batch)
+
+
+def _status_payload(repository, job, children, histories, *, batch=False):
+    workspace_id = job.workspace_id
     terminal = {"succeeded", "failed", "cancelled"}
     status = "running" if batch and job.status == "waiting_children" else job.status
     finished = sum(child.status in terminal for child in children)
