@@ -346,10 +346,10 @@ class SqlJobWorker:
             )
         finally:
             try:
+                # 父任务标识随领取带回，完成收尾不再为读取它额外查一次任务快照。
                 self._repository.finalize_accounting(claim.id, workspace_id=claim.workspace_id)
-                snapshot = self._repository.get(claim.id, workspace_id=claim.workspace_id)
-                if snapshot is not None and snapshot.parent_job_id is not None:
-                    self._repository.finalize_accounting(snapshot.parent_job_id, workspace_id=claim.workspace_id)
+                if claim.parent_job_id is not None:
+                    self._repository.finalize_accounting(claim.parent_job_id, workspace_id=claim.workspace_id)
             finally:
                 heartbeat.cancel()
                 cancel_watcher.cancel()

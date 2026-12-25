@@ -65,6 +65,8 @@ class ClaimedJob:
     worker_id: str
     lease_token: str
     lease_expires_at: datetime
+    # 领取时一并带回父任务标识，完成收尾无需再读一次任务快照。
+    parent_job_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -399,6 +401,7 @@ class SqlJobRepository:
                 worker_id=worker_id,
                 lease_token=token,
                 lease_expires_at=lease_expires_at,
+                parent_job_id=job.parent_job_id,
             )
 
     def renew_lease(self, claim: ClaimedJob, *, lease_seconds: int) -> datetime:
