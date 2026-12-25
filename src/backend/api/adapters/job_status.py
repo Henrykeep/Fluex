@@ -7,7 +7,8 @@ def durable_status_batch(repository, *, workspace_id: str, resource_ids: list[st
         return {}
     loaded = repository.latest_for_resources_with_events(
         workspace_id=workspace_id, resource_ids=list(resource_ids), operations=operations)
-    return {resource_id: (_status_payload(repository, job, (), histories) if job is not None
+    return {resource_id: (_status_payload(repository, job, (), histories, workspace_id=workspace_id)
+                          if job is not None
                           else {"status": "idle", "progress": None, "detail": None, "job_id": None})
             for resource_id, (job, histories) in loaded.items()}
 
@@ -32,11 +33,10 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
         raise LookupError("generation job not found")
     if job is None:
         return {"status": "idle", "progress": None, "detail": None, "job_id": None}
-    return _status_payload(repository, job, children, histories, batch=batch)
+    return _status_payload(repository, job, children, histories, workspace_id=workspace_id, batch=batch)
 
 
-def _status_payload(repository, job, children, histories, *, batch=False):
-    workspace_id = job.workspace_id
+def _status_payload(repository, job, children, histories, *, workspace_id, batch=False):
     terminal = {"succeeded", "failed", "cancelled"}
     status = "running" if batch and job.status == "waiting_children" else job.status
     finished = sum(child.status in terminal for child in children)
