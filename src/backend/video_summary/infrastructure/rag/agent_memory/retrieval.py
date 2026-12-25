@@ -986,6 +986,24 @@ def _prefetch_transcript_hits(workspace: VideoLibraryReader, series_id: str, nod
     }
 
 
+def _workspace_asset_batch(workspace: VideoLibraryReader, series_items) -> object:
+    """一次取回整个工作区的检索制品映射；无批量能力时返回 `None`。"""
+    reader = getattr(workspace, "get_video_assets_by_series", None)
+    batch = reader([series.id for series in series_items]) if callable(reader) else None
+    return batch if isinstance(batch, Mapping) else None
+
+
+def _series_assets_from_batch(series, batch) -> dict[str, _VideoAssets] | None:
+    """把工作区批量映射中的一个系列转换为逐视频 `_VideoAssets`；缺席时返回 `None`。"""
+    series_assets = batch.get(series.id)
+    if not isinstance(series_assets, Mapping):
+        return None
+    return {
+        video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video.id) or {})})
+        for video in series.videos
+    }
+
+
 def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMap:
     """为工作区每个系列生成一份"内容指纹签名"，作为索引一致性的判据。
 
@@ -993,20 +1011,17 @@ def _build_series_signatures(workspace: VideoLibraryReader) -> SeriesSignatureMa
     6 条 SELECT 取回，不再每个系列各读一遍；缺批量能力时逐系列回退。
     """
     series_items = workspace.list_series()
-    reader = getattr(workspace, "get_video_assets_by_series", None)
-    batch = reader([series.id for series in series_items]) if callable(reader) else None
-    if not isinstance(batch, Mapping):
+    batch = _workspace_asset_batch(workspace, series_items)
+    if batch is None:
         return {series.id: _series_signature(workspace, series) for series in series_items}
     signatures: SeriesSignatureMap = {}
     for series in series_items:
-        series_assets = batch.get(series.id)
-        if not isinstance(series_assets, Mapping):
-            signatures[series.id] = _series_signature(workspace, series)
-            continue
-        signatures[series.id] = _series_signature(workspace, series, assets_by_video={
-            video.id: _VideoAssets(**{**_EMPTY_VIDEO_ASSETS, **(series_assets.get(video.id) or {})})
-            for video in series.videos
-        })
+        assets_by_video = _series_assets_from_batch(series, batch)
+        signatures[series.id] = (
+            _series_signature(workspace, series, assets_by_video=assets_by_video)
+            if assets_by_video is not None
+            else _series_signature(workspace, series)
+        )
     return signatures
 
 
@@ -1084,9 +1099,12 @@ def _artifact_fingerprint(value: object) -> str:
 
 def _build_documents(workspace: VideoLibraryReader) -> list[RetrievalDocument]:
     """遍历工作区所有系列，把每条视频的制品汇总成待索引文档列表（用于全量重建）。"""
+    series_items = workspace.list_series()
+    batch = _workspace_asset_batch(workspace, series_items)
     documents: list[RetrievalDocument] = []
-    for series in workspace.list_series():
-        documents.extend(_documents_for_series(workspace, series))
+    for series in series_items:
+        documents.extend(_documents_for_series(workspace, series,
+            assets_by_video=_series_assets_from_batch(series, batch) if batch is not None else None))
     return documents
 
 
@@ -1102,11 +1120,18 @@ def _build_documents_for_series(
     return _documents_for_series(workspace, series)
 
 
-def _documents_for_series(workspace: VideoLibraryReader, series) -> list[RetrievalDocument]:
-    """用已加载的 series 构建检索文档，供全量与单系列路径复用。"""
+def _documents_for_series(workspace: VideoLibraryReader, series, *, assets_by_video=None) -> list[RetrievalDocument]:
+    """用已加载的 series 构建检索文档，供全量与单系列路径复用。
+
+    `assets_by_video` 由调用方批量读取时直接复用，否则逐视频读取。
+    """
     documents: list[RetrievalDocument] = []
     for video in series.videos:
-        documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id))
+        if assets_by_video is None:
+            documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id))
+        else:
+            documents.extend(_build_documents_for_video(workspace, series_id=series.id, video_id=video.id,
+                assets=assets_by_video.get(video.id)))
     return documents
 
 
@@ -1136,11 +1161,18 @@ def _build_documents_for_video(
 def _build_signatures_and_documents(
     workspace: VideoLibraryReader,
 ) -> tuple[SeriesSignatureMap, list[RetrievalDocument]]:
-    """一次遍历同时产出系列签名与检索文档，每个视频的制品只读取一次。"""
+    """一次遍历同时产出系列签名与检索文档，每个视频的制品只读取一次。
+
+    SQL 工作区提供 `get_video_assets_by_series` 时，整个工作区的制品固定
+    6 条 SELECT 取回；缺批量能力时逐系列回退。
+    """
+    series_items = workspace.list_series()
+    batch = _workspace_asset_batch(workspace, series_items)
     signatures: SeriesSignatureMap = {}
     documents: list[RetrievalDocument] = []
-    for series in workspace.list_series():
-        signature, series_documents = _series_signature_and_documents(workspace, series)
+    for series in series_items:
+        signature, series_documents = _series_signature_and_documents(workspace, series,
+            assets_by_video=_series_assets_from_batch(series, batch) if batch is not None else None)
         signatures[series.id] = signature
         documents.extend(series_documents)
     return signatures, documents
@@ -1149,9 +1181,12 @@ def _build_signatures_and_documents(
 def _series_signature_and_documents(
     workspace: VideoLibraryReader,
     series,
+    *,
+    assets_by_video=None,
 ) -> tuple[SeriesSignature, list[RetrievalDocument]]:
     """用已加载的 series 同时生成签名与文档，共享每个视频的制品读取。"""
-    assets_by_video = _load_series_video_assets(workspace, series)
+    if assets_by_video is None:
+        assets_by_video = _load_series_video_assets(workspace, series)
     parts: list[str] = []
     documents: list[RetrievalDocument] = []
     for video in series.videos:

@@ -1,7 +1,11 @@
 """RAG 签名按工作区批量读取制品：查询数与系列数量无关。"""
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
-from backend.video_summary.infrastructure.rag.agent_memory.retrieval import _build_series_signatures
+from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
+    _build_documents,
+    _build_series_signatures,
+    _build_signatures_and_documents,
+)
 from tests.backend.integration.persistence.test_rag_series_asset_batch import (
     _record,
     _seed_full,
@@ -81,3 +85,30 @@ def test_series_signatures_use_the_workspace_batch_reader(stored_video, mysql_se
 
     reference = _build_series_signatures(_NoWorkspaceBatch(workspace))
     assert signatures == reference
+
+
+def test_full_rebuild_uses_the_workspace_batch_reader(stored_video, mysql_sessions):
+    workspace, _series_id, _second_series, _bare_video = _two_series(stored_video, mysql_sessions)
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        signatures, documents = _build_signatures_and_documents(workspace)
+    finally:
+        stop()
+
+    # list_series 1 条 + 工作区批量 6 条：签名与文档共享同一批制品读取。
+    assert len(_selects(statements)) == 7
+    reference_signatures, reference_documents = _build_signatures_and_documents(_NoWorkspaceBatch(workspace))
+    assert signatures == reference_signatures
+    assert documents == reference_documents
+    assert documents
+
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        workspace_documents = _build_documents(workspace)
+    finally:
+        stop()
+
+    assert len(_selects(statements)) == 7
+    assert workspace_documents == _build_documents(_NoWorkspaceBatch(workspace))
+    assert workspace_documents == documents
