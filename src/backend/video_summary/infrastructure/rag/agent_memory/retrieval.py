@@ -198,6 +198,7 @@ class SeriesRetrievalService:
 
     def refresh_incremental(self, source_dir: Path, changes, *, progress=None, check_cancelled=None) -> None:
         """Clone the published snapshot and embed only changed video content."""
+        changes = list(changes)
         with self._index_lock:
             source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
             if source_profile != self._embedding_profile or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
@@ -211,12 +212,33 @@ class SeriesRetrievalService:
             lancedb.connect(self._db_uri).clone_table(INDEX_TABLE_NAME, source.to_lance().uri)
             copyfile(source_dir / "embedding-profile.json", Path(self._db_uri) / "embedding-profile.json")
             loaded_series: dict[str, LibrarySeriesDTO | None] = {}
+            series_assets_cache: dict[str, dict[str, _VideoAssets] | None] = {}
 
             def load_series(series_id: str) -> LibrarySeriesDTO | None:
                 """只加载本次变更涉及的系列，同一系列的多次变更复用同一次读取。"""
                 if series_id not in loaded_series:
                     loaded_series[series_id] = self._workspace.get_series(series_id)
                 return loaded_series[series_id]
+
+            # upsert/refresh 涉及的系列制品一次取回（固定 6 条 SELECT），替代逐视频读取。
+            touched_series: dict[str, LibrarySeriesDTO] = {}
+            for change in changes:
+                if change["action"] in {"upsert_video", "refresh_series"}:
+                    touched = load_series(change["series_id"])
+                    if touched is not None:
+                        touched_series[touched.id] = touched
+            asset_batch = (
+                _workspace_asset_batch(self._workspace, list(touched_series.values()))
+                if touched_series else None
+            )
+
+            def assets_for_series(series: LibrarySeriesDTO) -> dict[str, _VideoAssets] | None:
+                """把批量制品按系列切分并缓存；无批量能力时返回 `None`，调用方逐视频回退。"""
+                if series.id not in series_assets_cache:
+                    series_assets_cache[series.id] = (
+                        _series_assets_from_batch(series, asset_batch) if asset_batch is not None else None
+                    )
+                return series_assets_cache[series.id]
 
             for completed, change in enumerate(changes, start=1):
                 if check_cancelled is not None:
@@ -228,7 +250,12 @@ class SeriesRetrievalService:
                     video_id = change["video_id"]
                     series = load_series(series_id) if action == "upsert_video" else None
                     video = next((item for item in series.videos if item.id == video_id), None) if series else None
-                    assets = _load_video_assets(self._workspace, series_id, video_id) if video and action == "upsert_video" else None
+                    assets = None
+                    if video and action == "upsert_video":
+                        batch_assets = assets_for_series(series)
+                        assets = batch_assets.get(video_id) if batch_assets is not None else None
+                        if assets is None:
+                            assets = _load_video_assets(self._workspace, series_id, video_id)
                     signature = _build_video_signature(self._workspace, series, video, assets=assets) if assets is not None else None
                     if signature is None or signature not in signatures.get(series_id, ()):
                         reuse = self._existing_vectors(_video_rows_where(series_id, video_id)) if signature is not None else {}
@@ -246,7 +273,8 @@ class SeriesRetrievalService:
                 elif action in {"refresh_series", "delete_series"}:
                     target_series = load_series(series_id) if action == "refresh_series" else None
                     signature, documents = (
-                        _series_signature_and_documents(self._workspace, target_series)
+                        _series_signature_and_documents(self._workspace, target_series,
+                            assets_by_video=assets_for_series(target_series))
                         if target_series is not None else ((), [])
                     )
                     reuse = self._existing_vectors(_series_rows_where(series_id)) if signature else {}
