@@ -233,6 +233,27 @@ def build_host_container(
     )
 
 
+def _materialize_ai_summary_frames(
+    workspace: SqlVideoWorkspace,
+    media_processor,
+    *,
+    video_id: str,
+    video_path: Path,
+    output_dir: Path,
+    content: str,
+) -> None:
+    """物化 AI 概况引用的截图，并把全部已存在的帧作为一批制品写入。"""
+    materialize_note_frames(
+        video_path=video_path, output_dir=output_dir, content=content, frame_extractor=media_processor)
+    frames = [
+        output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
+        for marker in parse_note_image_markers(content)
+    ]
+    existing = [frame for frame in frames if frame.is_file()]
+    if existing:
+        workspace.save_binary_artifacts(video_id=video_id, kind="note_frame", source_paths=existing)
+
+
 def build_workspace_services(
     container: ApiContainer,
     workspace: SqlVideoWorkspace,
@@ -417,11 +438,8 @@ def build_workspace_services(
     operation_handlers["generate_video_ai_summary"] = run_video_ai_summary_job
     operation_handlers["generate_video_courseware"] = run_video_courseware_job
     def materialize_ai_summary_frames(*, video_id, video_path, output_dir, content):
-        materialize_note_frames(video_path=video_path, output_dir=output_dir, content=content, frame_extractor=FfmpegMediaProcessor())
-        for marker in parse_note_image_markers(content):
-            frame = output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
-            if frame.is_file():
-                workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=frame)
+        _materialize_ai_summary_frames(workspace, FfmpegMediaProcessor(), video_id=video_id,
+            video_path=video_path, output_dir=output_dir, content=content)
 
     ai_summary_use_case = GenerateVideoAiSummary(
         workspace,
