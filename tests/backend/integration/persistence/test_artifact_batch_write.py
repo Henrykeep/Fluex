@@ -126,3 +126,32 @@ def test_generated_artifacts_dedupe_by_blob_key_in_one_insert(stored_video, mysq
 
     assert len(_matching(statements, "INSERT INTO artifacts")) == 1
     assert len(_artifact_rows(mysql_sessions, video_id)) == 2
+
+
+def test_generated_artifacts_local_validation_never_opens_the_session_factory(stored_video, tmp_path, monkeypatch):
+    workspace, _series_id, video_id = stored_video
+    calls: list[str] = []
+
+    class _CountingSessions:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def begin(self):
+            calls.append("begin")
+            return self._inner.begin()
+
+        def __call__(self):
+            calls.append("call")
+            return self._inner()
+
+    monkeypatch.setattr(workspace, "_sessions", _CountingSessions(workspace._sessions))
+
+    # 空批次直接返回；非法本地路径在触库前抛错：都不应获取连接或开启事务。
+    assert workspace.save_generated_artifacts(
+        video_id=video_id, kind="visual_frame", source_paths=[], media_type="image/jpeg"
+    ) == []
+    with pytest.raises(ValueError):
+        workspace.save_generated_artifacts(
+            video_id=video_id, kind="visual_frame", source_paths=[tmp_path / "missing.jpg"], media_type="image/jpeg"
+        )
+    assert calls == []

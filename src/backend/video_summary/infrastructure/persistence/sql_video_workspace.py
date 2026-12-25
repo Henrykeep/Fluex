@@ -548,15 +548,16 @@ class SqlVideoWorkspace:
 
     def save_generated_artifacts(self, *, video_id: str, kind: str, source_paths: list[Path], media_type: str, content_version: int | None = None, session=None) -> list[str]:
         """批量提交内容寻址的生成产物：同键仅保留一行，插入合并为一次事务。"""
-        if session is None:
-            with self._sessions.begin() as transaction:
-                return self.save_generated_artifacts(video_id=video_id, kind=kind, source_paths=source_paths,
-                    media_type=media_type, content_version=content_version, session=transaction)
+        # 空批次与非法本地路径在触库前结束，不获取连接、不开启事务。
         for source_path in source_paths:
             if not source_path.is_file():
                 raise ValueError('Generated asset file does not exist.')
         if not source_paths:
             return []
+        if session is None:
+            with self._sessions.begin() as transaction:
+                return self.save_generated_artifacts(video_id=video_id, kind=kind, source_paths=source_paths,
+                    media_type=media_type, content_version=content_version, session=transaction)
         row = session.execute(text("""SELECT v.content_version FROM videos v JOIN series s ON s.id=v.series_id
             WHERE v.id=:video AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {'video': video_id, 'workspace': self._workspace_id}).mappings().first()
         if row is None:
