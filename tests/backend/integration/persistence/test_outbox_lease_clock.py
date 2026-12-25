@@ -68,6 +68,38 @@ def test_confirm_delivered_rejects_wrong_token_without_touching_row(mysql_sessio
         assert row.delivered_at is None and row.claim_token == "token"
 
 
+def test_confirm_delivered_batch_confirms_all_events_in_one_statement(mysql_sessions):
+    claimed = [_claimed_event(mysql_sessions) for _ in range(3)]
+    repository = SqlOutboxRepository(mysql_sessions)
+    statements, stop = _record(mysql_sessions.kw["bind"])
+    try:
+        repository.confirm_delivered_batch(claimed)
+    finally:
+        stop()
+
+    assert len(statements) == 1 and statements[0].lstrip().upper().startswith("UPDATE")
+    with mysql_sessions() as session:
+        rows = [session.get(OutboxEvent, event.id) for event in claimed]
+    assert all(row.delivered_at is not None and row.claimed_at is None and row.claim_token is None
+        for row in rows)
+    with pytest.raises(RuntimeError):
+        repository.confirm_delivered_batch(claimed)
+
+
+def test_confirm_delivered_batch_rolls_back_when_any_lease_is_stale(mysql_sessions):
+    first = _claimed_event(mysql_sessions)
+    second = _claimed_event(mysql_sessions)
+    stale = dataclasses.replace(second, claim_token="stale-token")
+    repository = SqlOutboxRepository(mysql_sessions)
+    with pytest.raises(RuntimeError):
+        repository.confirm_delivered_batch([first, stale])
+
+    with mysql_sessions() as session:
+        rows = {event.id: session.get(OutboxEvent, event.id) for event in (first, second)}
+    assert rows[first.id].delivered_at is None and rows[first.id].claim_token == "token"
+    assert rows[second.id].delivered_at is None and rows[second.id].claim_token == "token"
+
+
 def test_release_failed_reads_clock_with_lease_row(mysql_sessions):
     claimed = _claimed_event(mysql_sessions)
     repository = SqlOutboxRepository(mysql_sessions)

@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import delete, func, literal_column, select, update
+from sqlalchemy import delete, func, literal_column, select, tuple_, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.models import OutboxEvent
@@ -105,18 +105,25 @@ class SqlOutboxRepository:
             return claimed
 
     def confirm_delivered(self, event: ClaimedOutboxEvent) -> None:
-        # 条件更新同时完成租约校验与状态写入，省去先读后写与单独的时钟查询。
+        self.confirm_delivered_batch([event])
+
+    def confirm_delivered_batch(self, events: list[ClaimedOutboxEvent]) -> None:
+        # 条件更新同时完成租约校验与状态写入，省去先读后写与单独的时钟查询；
+        # 同一批领取的事件合并成一条 UPDATE，任一租约失效则整批回滚等待重投。
+        if not events:
+            return
         with self._sessions.begin() as session:
             changed = session.execute(
                 update(OutboxEvent)
                 .where(
-                    OutboxEvent.id == event.id,
-                    OutboxEvent.claim_token == event.claim_token,
+                    tuple_(OutboxEvent.id, OutboxEvent.claim_token).in_(
+                        [(event.id, event.claim_token) for event in events]
+                    ),
                     OutboxEvent.delivered_at.is_(None),
                 )
                 .values(delivered_at=func.now(), claimed_at=None, claim_token=None)
             ).rowcount
-            if not changed:
+            if changed != len(events):
                 raise RuntimeError("Outbox event lease is no longer valid.")
 
     def release_failed(

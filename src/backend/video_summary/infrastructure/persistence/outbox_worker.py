@@ -66,8 +66,8 @@ class SqlOutboxWorker:
                     lease_seconds=self._lease_seconds,
                     max_attempts=self._retry_policy.max_attempts,
                 )
-                for event in events:
-                    self._dispatch(event)
+                if events:
+                    self._dispatch_batch(events)
                 self._cycles += 1
                 if self._cycles % 60 == 0:
                     self._repository.purge_delivered(retention=timedelta(days=self._retention_days))
@@ -78,17 +78,31 @@ class SqlOutboxWorker:
                 self._stop.wait(self._poll_seconds)
 
     def _dispatch(self, event: ClaimedOutboxEvent) -> None:
-        handler = self._handlers.get(event.event_type)
-        if handler is None:
-            LOGGER.error("outbox event has no handler", extra={"event_type": event.event_type, "event_id": event.id})
-            self._release_failed(event, f"No handler is registered for event type '{event.event_type}'.")
-            return
-        try:
-            handler(event)
-            self._repository.confirm_delivered(event)
-        except Exception as error:
-            LOGGER.exception("outbox handler failed", extra={"event_type": event.event_type, "event_id": event.id})
-            self._release_failed(event, f"{type(error).__name__}: {error}")
+        """处理单个事件并确认交付。"""
+        self._dispatch_batch([event])
+
+    def _dispatch_batch(self, events: list[ClaimedOutboxEvent]) -> None:
+        """逐事件处理，成功的事件合并为一次确认写入。"""
+        confirmed: list[ClaimedOutboxEvent] = []
+        failed: list[tuple[ClaimedOutboxEvent, str]] = []
+        for event in events:
+            handler = self._handlers.get(event.event_type)
+            if handler is None:
+                LOGGER.error("outbox event has no handler", extra={"event_type": event.event_type, "event_id": event.id})
+                failed.append((event, f"No handler is registered for event type '{event.event_type}'."))
+                continue
+            try:
+                handler(event)
+            except Exception as error:
+                LOGGER.exception("outbox handler failed", extra={"event_type": event.event_type, "event_id": event.id})
+                failed.append((event, f"{type(error).__name__}: {error}"))
+                continue
+            confirmed.append(event)
+        # 先确认成功事件再释放失败事件：释放过程中租约冲突不会连累已处理完的交付。
+        if confirmed:
+            self._repository.confirm_delivered_batch(confirmed)
+        for event, failure_detail in failed:
+            self._release_failed(event, failure_detail)
 
     def _release_failed(self, event: ClaimedOutboxEvent, failure_detail: str) -> None:
         dead_lettered = self._repository.release_failed(

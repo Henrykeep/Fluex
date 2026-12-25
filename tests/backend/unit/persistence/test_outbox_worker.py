@@ -10,14 +10,16 @@ class _Repository:
     def __init__(self, events: list[ClaimedOutboxEvent]) -> None:
         self.events = events
         self.confirmed: list[str] = []
+        self.confirm_calls = 0
         self.released: list[str] = []
 
     def claim_batch(self, **_kwargs):
         result, self.events = self.events, []
         return result
 
-    def confirm_delivered(self, event):
-        self.confirmed.append(event.id)
+    def confirm_delivered_batch(self, events):
+        self.confirmed.extend(event.id for event in events)
+        self.confirm_calls += 1
 
     def release_failed(self, event, *, failure_detail, retry_policy):
         self.released.append((event.id, failure_detail, retry_policy))
@@ -25,9 +27,9 @@ class _Repository:
 
 
 
-def _event(*, event_type: str = "content_published") -> ClaimedOutboxEvent:
+def _event(*, event_id: str = "event-1", event_type: str = "content_published") -> ClaimedOutboxEvent:
     return ClaimedOutboxEvent(
-        id="event-1",
+        id=event_id,
         workspace_id="workspace-1",
         claim_token="lease",
         event_type=event_type,
@@ -65,6 +67,31 @@ class SqlOutboxWorkerTests(unittest.TestCase):
 
         self.assertEqual(repository.confirmed, [])
         self.assertEqual([event_id for event_id, _detail, _policy in repository.released], ["event-1", "event-1"])
+
+    def test_run_confirms_all_successful_events_with_one_write(self) -> None:
+        repository = _Repository([
+            _event(event_id="event-1"),
+            _event(event_id="event-2"),
+            _event(event_id="event-3", event_type="unknown"),
+        ])
+        worker = SqlOutboxWorker(
+            repository=repository,
+            workspace_id="workspace-1",
+            handlers={"content_published": lambda _event: None},
+        )
+
+        def claim_batch(**_kwargs):
+            result, repository.events = repository.events, []
+            if not result:
+                worker._stop.set()
+            return result
+
+        repository.claim_batch = claim_batch
+        worker._run()
+
+        self.assertEqual(repository.confirmed, ["event-1", "event-2"])
+        self.assertEqual(repository.confirm_calls, 1)
+        self.assertEqual([event_id for event_id, _detail, _policy in repository.released], ["event-3"])
 
     def test_retry_policy_is_bounded_exponential_backoff(self) -> None:
         policy = OutboxRetryPolicy(max_attempts=4, initial_delay_seconds=2, max_delay_seconds=5)
