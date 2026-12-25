@@ -2,20 +2,22 @@
 
 import asyncio
 import shutil
+from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 from backend.core.context import WorkspaceContext
 from backend.core.ids import new_ulid
 from backend.core.request_context import bind_workspace_context
 from backend.local.composition import build_local_container
-from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
+from backend.video_summary.infrastructure.persistence.job_repository import ClaimedJob, SqlJobRepository
 from backend.video_summary.infrastructure.persistence.job_worker import SqlJobProgressReporter
 from backend.video_summary.infrastructure.persistence.models import (
     ExternalMediaReference,
     IdempotencyKey,
     Job,
+    JobAttempt,
     Video,
 )
 
@@ -41,6 +43,34 @@ def _add_parent_job(mysql_sessions, workspace_id, series_id, *, active_key):
                         resource_id=series_id, operation="generate_series_batch", status="queued",
                         request_payload={"processing_mode": "summary"}, active_key=active_key))
     return parent_id
+
+
+def _claim_parent(mysql_sessions, parent_id, workspace_id, *, worker_id):
+    """直接给指定父任务建租约，避免和库里其他遗留的批量任务争抢 claim。"""
+    token = new_ulid()
+    with mysql_sessions.begin() as session:
+        job = session.get(Job, parent_id, with_for_update=True)
+        now = session.execute(select(func.now())).scalar()
+        job.status = "running"
+        job.attempt_count += 1
+        job.claimed_by = worker_id
+        job.lease_token = token
+        job.lease_expires_at = now + timedelta(seconds=120)
+        job.started_at = job.started_at or now
+        session.add(JobAttempt(id=new_ulid(), job_id=parent_id, attempt_no=job.attempt_count,
+                               worker_id=worker_id, lease_token=token, started_at=now, heartbeat_at=now))
+        return ClaimedJob(
+            id=job.id,
+            workspace_id=workspace_id,
+            resource_type=job.resource_type,
+            resource_id=job.resource_id,
+            operation=job.operation,
+            request_payload=dict(job.request_payload),
+            attempt_no=job.attempt_count,
+            worker_id=worker_id,
+            lease_token=token,
+            lease_expires_at=job.lease_expires_at,
+        )
 
 
 def _child_payload(series_id, video_id):
@@ -85,9 +115,7 @@ def test_series_dispatch_creates_all_children_in_one_batch(stored_video, mysql_s
     handler = container.workspace_services_provider.get_services(context).job_operation_handlers["generate_series_batch"]
     parent_id = _add_parent_job(mysql_sessions, workspace.workspace_id, series_id,
                                 active_key="batch-dispatch:" + new_ulid())
-    claim = repository.claim(worker_id="batch-dispatch", lease_seconds=120,
-                             operations=frozenset({"generate_series_batch"}))
-    assert claim.id == parent_id
+    claim = _claim_parent(mysql_sessions, parent_id, workspace.workspace_id, worker_id="batch-dispatch")
 
     statements, stop = _statement_recorder(mysql_sessions.kw["bind"])
     try:
@@ -132,9 +160,7 @@ def test_series_child_submission_reuses_children_and_skips_active_or_conflicting
     repository = SqlJobRepository(mysql_sessions)
     parent_id = _add_parent_job(mysql_sessions, workspace.workspace_id, series_id,
                                 active_key="replay:" + new_ulid())
-    claim = repository.claim(worker_id="replay", lease_seconds=120,
-                             operations=frozenset({"generate_series_batch"}))
-    assert claim.id == parent_id
+    claim = _claim_parent(mysql_sessions, parent_id, workspace.workspace_id, worker_id="replay")
     children = [(video_id, "generate_summary", _child_payload(series_id, video_id))]
     context = WorkspaceContext(workspace_id=workspace.workspace_id, actor_id="replay", request_id="replay")
 
@@ -172,9 +198,7 @@ def test_series_child_submission_skips_everything_when_parent_is_cancelled(store
     repository = SqlJobRepository(mysql_sessions)
     parent_id = _add_parent_job(mysql_sessions, workspace.workspace_id, series_id,
                                 active_key="cancelled:" + new_ulid())
-    claim = repository.claim(worker_id="cancelled", lease_seconds=120,
-                             operations=frozenset({"generate_series_batch"}))
-    assert claim.id == parent_id
+    claim = _claim_parent(mysql_sessions, parent_id, workspace.workspace_id, worker_id="cancelled")
     with mysql_sessions.begin() as session:
         session.get(Job, parent_id).cancel_requested_at = session.execute(
             select(Job.created_at).where(Job.id == parent_id)).scalar()
