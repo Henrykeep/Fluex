@@ -23,7 +23,7 @@ from backend.core.context import WorkspaceContext
 from backend.core.request_context import get_workspace_context
 from backend.video_summary.infrastructure.persistence.models import Job, JobAttempt, JobEvent, Workspace, Video, Series, VideoContentState, IdempotencyKey, OutboxEvent
 from backend.core.preferences import current_preferences
-from backend.shared.llm.usage import MySqlLlmUsageStore
+from backend.shared.llm.usage import MySqlLlmUsageStore, LlmUsageTotals
 from backend.video_summary.infrastructure.persistence.execution_context import JobLeaseLostError
 from backend.video_summary.infrastructure.persistence.job_queue import estimate_seconds
 
@@ -558,32 +558,56 @@ class SqlJobRepository:
             from backend.core.jobs import job_snapshot_payload
             return {**job_snapshot_payload(_snapshot(job)), 'video_ids':job.request_payload.get('video_ids',[])}
 
-    def measured_usage(self, session, job):
+    def measured_usage(self, session, job, *, totals_by_operation=None, durations_by_video=None):
+        """汇总本任务的计费用量；整批只按 (workspace,actor) 分组读取一次账本与时长。"""
         children = session.scalars(select(Job).where(Job.parent_job_id == job.id)).all() if job.operation == "generate_series_batch" else []
         completed = [item for item in children if item.status == "succeeded" or item.result_content_version is not None] if job.operation == "generate_series_batch" else ([job] if job.status == "succeeded" or job.result_content_version is not None else [])
-        operation_ids = [job.id, *(item.id for item in children)]
-        totals = MySqlLlmUsageStore(self._session_factory).total(range_key="all", workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=operation_ids)
         video_ids = [item.resource_id for item in completed if item.resource_type == "video"]
-        durations = session.scalars(select(Video.duration_ms).where(Video.id.in_(video_ids))).all() if video_ids else []
+        if durations_by_video is None:
+            rows = session.execute(select(Video.id, Video.duration_ms).where(Video.id.in_(video_ids))).all() if video_ids else []
+            durations_by_video = {row[0]: row[1] for row in rows}
+        if totals_by_operation is None:
+            # 父任务与全部子任务（含自动产物记录）的合计一次取回；按各自 workspace/actor 分组保持过滤口径。
+            grouped_ids: dict[tuple[str, str | None], list[str]] = {}
+            for item in [job, *children]:
+                ids = grouped_ids.setdefault((item.workspace_id, item.actor_id), [])
+                ids.append(item.id)
+                ids.extend(artifact_id for artifact_id, _ in _auto_artifact_operation_ids(item))
+            store = MySqlLlmUsageStore(self._session_factory)
+            totals_by_operation = {}
+            for (workspace_id, actor_id), operation_ids in grouped_ids.items():
+                totals_by_operation.update(store.totals_by_operation(
+                    range_key="all", workspace_id=workspace_id, actor_id=actor_id, operation_ids=operation_ids))
+            operation_ids = [job.id, *(item.id for item in children)]
+            if len(grouped_ids) == 1:
+                # 同一过滤口径：父记录的合计即这批 id 的和，无需再查。
+                cached = [totals_by_operation.get(operation_id, LlmUsageTotals(0, 0, 0))
+                          for operation_id in operation_ids]
+                totals = LlmUsageTotals(*(sum(getattr(item, name) for item in cached)
+                    for name in ("prompt_tokens", "completion_tokens", "total_tokens")))
+            else:
+                # 子任务 workspace/actor 不一致的极少数场景：按父任务口径单独聚合，保持原语义。
+                totals = store.total(range_key="all", workspace_id=job.workspace_id,
+                    actor_id=job.actor_id, operation_ids=operation_ids)
+        else:
+            totals = totals_by_operation.get(job.id, LlmUsageTotals(0, 0, 0))
+        durations = [durations_by_video[resource_id] for resource_id in video_ids if resource_id in durations_by_video]
         seconds = sum(durations) / 1000 if durations and all(value is not None for value in durations) else None
         preferences = job.request_payload.get("_user_preferences", {})
         artifacts = []
-        if job.operation in {"generate_summary", "process_agent_video"} and job.request_payload.get("processing_mode", "summary") != "transcript":
-            from backend.core.preferences import AUTO_ARTIFACT_OPERATIONS
-            for artifact in preferences.get("auto_generate_artifacts", []):
-                artifact_id = f"{job.id}:{artifact}"
-                artifact_totals = MySqlLlmUsageStore(self._session_factory).total(range_key="all",
-                    workspace_id=job.workspace_id, actor_id=job.actor_id, operation_ids=[artifact_id])
-                artifacts.append(UsageRecord(units=1 if artifact_totals.total_tokens else 0,
-                    operation_id=artifact_id, operation=AUTO_ARTIFACT_OPERATIONS[artifact],
-                    model_profile=preferences.get("model_profile"), input_tokens=artifact_totals.prompt_tokens,
-                    output_tokens=artifact_totals.completion_tokens, transcript_available=True))
+        for artifact_id, operation in _auto_artifact_operation_ids(job):
+            artifact_totals = totals_by_operation.get(artifact_id, LlmUsageTotals(0, 0, 0))
+            artifacts.append(UsageRecord(units=1 if artifact_totals.total_tokens else 0,
+                operation_id=artifact_id, operation=operation,
+                model_profile=preferences.get("model_profile"), input_tokens=artifact_totals.prompt_tokens,
+                output_tokens=artifact_totals.completion_tokens, transcript_available=True))
         return UsageRecord(units=len(completed), operation_id=job.id, operation=job.operation,
                            model_profile=preferences.get("model_profile"), duration_seconds=seconds,
                            input_tokens=totals.prompt_tokens, output_tokens=totals.completion_tokens,
                            transcript_available=job.request_payload.get("_usage_estimate", {}).get("transcript_available"),
                            multimodal_enabled=job.request_payload.get("_usage_estimate", {}).get("multimodal_enabled", False),
-                           children=tuple(self.measured_usage(session, child) for child in completed) if children else (),
+                           children=tuple(self.measured_usage(session, child, totals_by_operation=totals_by_operation,
+                               durations_by_video=durations_by_video) for child in completed) if children else (),
                            artifacts=tuple(artifacts))
 
     def mark_series_batch_waiting(self, claim, *, child_count: int) -> None:
@@ -1254,3 +1278,15 @@ def _context_from_reservation(payload: dict[str, object]) -> WorkspaceContext | 
     if not all(isinstance(value, str) and value.strip() for value in (workspace_id, actor_id, request_id)):
         return None
     return WorkspaceContext(workspace_id=workspace_id, actor_id=actor_id, request_id=request_id)
+
+
+def _auto_artifact_operation_ids(job: Job) -> list[tuple[str, str]]:
+    """该任务记账引用的自动产物 `(用量记录 id, 操作名)` 列表；不适用的任务为空。"""
+    if job.operation not in {"generate_summary", "process_agent_video"}:
+        return []
+    if job.request_payload.get("processing_mode", "summary") == "transcript":
+        return []
+    from backend.core.preferences import AUTO_ARTIFACT_OPERATIONS
+    preferences = job.request_payload.get("_user_preferences", {})
+    return [(f"{job.id}:{artifact}", AUTO_ARTIFACT_OPERATIONS[artifact])
+            for artifact in preferences.get("auto_generate_artifacts", [])]

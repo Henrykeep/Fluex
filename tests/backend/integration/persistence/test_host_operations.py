@@ -8,7 +8,7 @@ import json
 import shutil
 from pathlib import Path
 import pytest
-from sqlalchemy import select,text
+from sqlalchemy import event,select,text
 from backend.core.ids import new_ulid
 from backend.core.context import WorkspaceContext
 from backend.core.request_context import bind_workspace_context
@@ -19,6 +19,7 @@ from backend.core.chat_queue import SqlChatQueue,ChatQueueFull,ChatRequestCancel
 from backend.core.job_queue import JobQueueFull
 from backend.video_summary.infrastructure.persistence.job_queue import SqlJobQueuePolicy
 from backend.shared.llm.usage import MySqlLlmUsageStore,LlmUsageRecord
+from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.job_repository import SqlJobRepository
 from backend.video_summary.infrastructure.persistence.job_worker import SqlJobWorker, WorkerOptions
 from backend.video_summary.infrastructure.persistence.job_worker import SqlJobProgressReporter
@@ -462,3 +463,73 @@ def test_series_with_missing_media_fails_instead_of_succeeding_with_zero_childre
         assert repository.children(parent_id, workspace_id=workspace.workspace_id) == []
     finally:
         container.model_http_client.close()
+
+
+class _SettlingGuard:
+    def __init__(self):
+        self.settled=[]
+    def reserve_job(self,*args):
+        return QuotaReservation(new_ulid())
+    def release(self,*args):
+        pass
+    def settle(self,reservation,actual):
+        self.settled.append(actual)
+
+
+def _record_statements(engine):
+    statements=[]
+    def record(conn,cursor,statement,parameters,context,executemany):
+        statements.append(statement)
+    event.listen(engine,"before_cursor_execute",record)
+    return statements,lambda: event.remove(engine,"before_cursor_execute",record)
+
+
+def test_series_batch_accounting_reads_usage_and_durations_once(stored_video,mysql_sessions):
+    workspace,series,video=stored_video
+    context=WorkspaceContext(workspace.workspace_id,new_ulid(),new_ulid())
+    control=SqlControlPlaneRepository(mysql_sessions)
+    video_ids=[video]+[control.create_video(series_id=series,title=f'V{index}',source_kind='local') for index in range(2)]
+    with mysql_sessions.begin() as session:
+        for video_id in video_ids:
+            session.get(Video,video_id).duration_ms=60000
+    guard=_SettlingGuard()
+    repository=SqlJobRepository(mysql_sessions,quota_guard=guard)
+    with bind_workspace_context(context),bind_user_preferences({}):
+        parent=repository.submit(workspace_id=context.workspace_id,resource_type='series',resource_id=series,
+            operation='generate_series_batch',request_payload={'processing_mode':'summary'},
+            active_key='batch:'+series,idempotency_scope_id=None,idempotency_key=None)
+        children=[repository.submit(workspace_id=context.workspace_id,resource_type='video',resource_id=video_id,
+            operation='generate_summary',request_payload={'series_id':series,'video_id':video_id},
+            active_key='child:'+video_id,idempotency_scope_id=None,idempotency_key=None,parent_job_id=parent.id)
+            for video_id in video_ids]
+        for child in children:
+            with bind_resource_budget(None,child.id):
+                MySqlLlmUsageStore(mysql_sessions).record(LlmUsageRecord(datetime.now(timezone.utc),
+                    'generation','openai','','model',10,2,12))
+    with mysql_sessions.begin() as session:
+        for child in children:
+            row=session.get(Job,child.id);row.status='succeeded';row.active_key=None
+        row=session.get(Job,parent.id);row.status='succeeded';row.active_key=None
+
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+
+    assert len([item for item in statements if "FROM llm_usage" in item])==1
+    assert len([item for item in statements if "FROM videos" in item])==1
+    assert len(guard.settled)==1
+    actual=guard.settled[0]
+    assert (actual.units,actual.input_tokens,actual.output_tokens,actual.duration_seconds)==(3,30,6,180.0)
+    assert [(child.input_tokens,child.duration_seconds) for child in actual.children]==[(10,60.0)]*3
+    assert repository.get(parent.id).accounting_status=='settled'
+
+    # 重复收尾幂等：不再读取账本、不再结算。
+    statements,stop=_record_statements(mysql_sessions.kw["bind"])
+    try:
+        repository.finalize_accounting(parent.id,workspace_id=context.workspace_id)
+    finally:
+        stop()
+    assert guard.settled==[actual]
+    assert [item for item in statements if "FROM llm_usage" in item]==[]

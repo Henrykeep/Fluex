@@ -116,6 +116,23 @@ class MySqlLlmUsageStore:
             row = session.execute(text(f"SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause}"), params).one()
         return LlmUsageTotals(*(int(value) for value in row))
 
+    def totals_by_operation(
+        self, *, range_key: str, workspace_id: str | None = None,
+        actor_id: str | None = None, now: datetime | None = None,
+        operation_ids: list[str] | None = None,
+    ) -> dict[str, LlmUsageTotals]:
+        """一次分组查询取回多个 operation 的 token 合计；缺席的 operation 报零。"""
+        if not operation_ids:
+            return {}
+        clause, params = _usage_predicates(range_key=range_key, workspace_id=workspace_id,
+            actor_id=actor_id, now=now, operation_ids=operation_ids)
+        with self._sessions() as session:
+            rows = session.execute(text(f"SELECT operation_id,COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0),COALESCE(SUM(total_tokens),0) FROM llm_usage {clause} GROUP BY operation_id"), params).all()
+        totals = {operation_id: LlmUsageTotals(0, 0, 0) for operation_id in operation_ids}
+        for row in rows:
+            totals[str(row[0])] = LlmUsageTotals(*(int(value) for value in row[1:]))
+        return totals
+
     def summarize(
         self, *, range_key: str, workspace_id: str | None = None,
         actor_id: str | None = None, now: datetime | None = None,
