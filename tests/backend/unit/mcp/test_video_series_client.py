@@ -574,6 +574,39 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("video_ids=BV3", seen_queries[1])
         self.assertEqual([item["generation"]["status"] for item in result["videos"]], ["idle", "idle", "idle"])
 
+    async def test_get_series_status_keeps_earlier_chunks_when_a_later_chunk_is_missing(self) -> None:
+        seen_queries: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/series/agent-1":
+                return httpx.Response(200, json={"id": "agent-1", "title": "Series", "videos": [
+                    {"id": "BV1", "title": "One", "processed": False},
+                    {"id": "BV2", "title": "Two", "processed": False},
+                    {"id": "BV3", "title": "Three", "processed": False},
+                ]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                query = request.url.query.decode("ascii")
+                seen_queries.append(query)
+                if "video_ids=BV1" in query:
+                    return httpx.Response(200, json={"items": [
+                        {"video_id": "BV1", "task_id": "agent-1/BV1", "snapshot": {"status": "running"}},
+                    ]})
+                return httpx.Response(404, json={"detail": "not found"})
+            if request.url.path.startswith("/api/videos/agent-1/"):
+                return httpx.Response(200, json={"snapshot": {"status": "queued"}})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+        with unittest.mock.patch.object(video_series_client_module, "STATUS_VIDEO_BATCH_SIZE", 1):
+            result = await client.get_series_status("agent-1")
+
+        # 后一块 404 只让未取到的视频逐项回退，之前块已取回的状态保持不变。
+        self.assertEqual(len(seen_queries), 2)
+        self.assertEqual([item["generation"]["status"] for item in result["videos"]],
+                         ["running", "queued", "queued"])
+
     async def test_get_series_status_propagates_non_404_batch_errors(self) -> None:
         seen_paths: list[str] = []
 
