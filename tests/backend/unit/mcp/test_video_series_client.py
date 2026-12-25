@@ -317,7 +317,7 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("summary not found", result["items"][1]["error"])
 
     async def test_export_series_chunks_selected_video_ids_for_the_batch_endpoint(self) -> None:
-        seen_queries: list[list[str]] = []
+        seen_queries: list[str] = []
 
         async def handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/api/videos":
@@ -330,8 +330,9 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }]})
             if request.url.path == "/api/series/agent-transformer/exports/mixed/markdown":
-                video_ids = request.url.params.get_list("video_ids")
-                seen_queries.append(video_ids)
+                # 后端导出路由把 video_ids 声明为逗号串；重复 query 参数只会留下最后一个 id。
+                video_ids = request.url.params["video_ids"].split(",")
+                seen_queries.append(request.url.params["video_ids"])
                 return httpx.Response(200, json={"items": [
                     {"video_id": video_id, "title": video_id, "status": "exported", "markdown": f"# {video_id}\n"}
                     for video_id in video_ids
@@ -344,7 +345,7 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.export_series(series_id="agent-transformer", kind="mixed",
                                                 video_ids=["BV1", "BV2", "BV3"])
 
-        self.assertEqual([["BV1", "BV2"], ["BV3"]], seen_queries)
+        self.assertEqual(["BV1,BV2", "BV3"], seen_queries)
         self.assertEqual(3, result["exported_count"])
         self.assertEqual(["BV1", "BV2", "BV3"], [item["video_id"] for item in result["items"]])
 

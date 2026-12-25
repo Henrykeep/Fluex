@@ -352,7 +352,11 @@ class VideoSeriesBackendClient:
         known = [str(video.get("id", "")) for video in videos]
         by_id: dict[str, dict[str, Any]] = {}
         for group in groups:
-            params = {"video_ids": [str(video.get("id", "")) for video in group]} if selected else None
+            # 导出路由族（availability/.zip/markdown）统一用逗号串接收 video_ids，重复 query 参数只会取到最后一个。
+            params = (
+                {"video_ids": ",".join(str(video.get("id", "")) for video in group)}
+                if selected else None
+            )
             try:
                 payload = await self._request_json(
                     "GET",
