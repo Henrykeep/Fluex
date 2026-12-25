@@ -54,6 +54,7 @@ def make_workspace_services(*, workspace_id="workspace-1", **overrides) -> scope
         rename_series=mock_service(scope_types.RenameSeries),
         rename_video=mock_service(scope_types.RenameVideo),
         export_series_archive=mock_service(scope_types.ExportSeriesArchive),
+        render_series_export_markdown=mock_service(scope_types.RenderSeriesExportMarkdown),
         import_media_series=mock_service(scope_types.ImportMediaSeries),
         import_playground_media=mock_service(scope_types.ImportPlaygroundMedia),
         import_series_media=mock_service(scope_types.ImportSeriesMedia),

@@ -282,6 +282,117 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("# One\n", result["items"][0]["markdown"])
         self.assertEqual("missing", result["items"][1]["status"])
 
+    async def test_export_series_reads_video_markdowns_from_the_batch_endpoint(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-transformer", "title": "Transformer 入门",
+                    "videos": [
+                        {"id": "BV1", "title": "One", "processed": True},
+                        {"id": "BV2", "title": "Two", "processed": True},
+                    ],
+                }]})
+            if request.url.path == "/api/series/agent-transformer/exports/mixed/markdown":
+                return httpx.Response(200, json={"items": [
+                    {"video_id": "BV1", "title": "One", "status": "exported", "markdown": "# One\n"},
+                    {"video_id": "BV2", "title": "Two", "status": "missing",
+                     "error": "summary not found for video 'agent-transformer/BV2'"},
+                ]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.export_series(series_id="agent-transformer", kind="mixed")
+
+        self.assertEqual(1, seen.count("/api/series/agent-transformer/exports/mixed/markdown"))
+        self.assertFalse(any(path.endswith("/exports/mixed.md") for path in seen))
+        self.assertEqual(1, result["exported_count"])
+        self.assertEqual(1, result["failed_count"])
+        self.assertEqual("exported", result["items"][0]["status"])
+        self.assertEqual("# One\n", result["items"][0]["markdown"])
+        self.assertEqual("missing", result["items"][1]["status"])
+        self.assertIn("summary not found", result["items"][1]["error"])
+
+    async def test_export_series_chunks_selected_video_ids_for_the_batch_endpoint(self) -> None:
+        seen_queries: list[list[str]] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-transformer", "title": "Transformer 入门",
+                    "videos": [
+                        {"id": "BV1", "title": "One", "processed": True},
+                        {"id": "BV2", "title": "Two", "processed": True},
+                        {"id": "BV3", "title": "Three", "processed": True},
+                    ],
+                }]})
+            if request.url.path == "/api/series/agent-transformer/exports/mixed/markdown":
+                video_ids = request.url.params.get_list("video_ids")
+                seen_queries.append(video_ids)
+                return httpx.Response(200, json={"items": [
+                    {"video_id": video_id, "title": video_id, "status": "exported", "markdown": f"# {video_id}\n"}
+                    for video_id in video_ids
+                ]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        with unittest.mock.patch.object(video_series_client_module, "EXPORT_VIDEO_BATCH_SIZE", 2):
+            result = await client.export_series(series_id="agent-transformer", kind="mixed",
+                                                video_ids=["BV1", "BV2", "BV3"])
+
+        self.assertEqual([["BV1", "BV2"], ["BV3"]], seen_queries)
+        self.assertEqual(3, result["exported_count"])
+        self.assertEqual(["BV1", "BV2", "BV3"], [item["video_id"] for item in result["items"]])
+
+    async def test_export_series_falls_back_when_the_batch_endpoint_is_missing(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-transformer", "title": "Transformer 入门",
+                    "videos": [{"id": "BV1", "title": "One", "processed": True}],
+                }]})
+            if request.url.path == "/api/videos/agent-transformer/BV1/exports/mixed.md":
+                return httpx.Response(200, text="# One\n")
+            if request.url.path == "/api/series/agent-transformer/exports/mixed/markdown":
+                return httpx.Response(404, json={"detail": "not found"})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+
+        result = await client.export_series(series_id="agent-transformer", kind="mixed")
+
+        self.assertEqual(1, seen.count("/api/series/agent-transformer/exports/mixed/markdown"))
+        self.assertEqual(1, seen.count("/api/videos/agent-transformer/BV1/exports/mixed.md"))
+        self.assertEqual(1, result["exported_count"])
+        self.assertEqual("# One\n", result["items"][0]["markdown"])
+
+    async def test_export_series_propagates_server_errors_from_the_batch_endpoint(self) -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-transformer", "title": "Transformer 入门",
+                    "videos": [{"id": "BV1", "title": "One", "processed": True}],
+                }]})
+            if request.url.path == "/api/series/agent-transformer/exports/mixed/markdown":
+                return httpx.Response(500, json={"detail": "boom"})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+        with self.assertRaises(BackendApiError):
+            await client.export_series(series_id="agent-transformer", kind="mixed")
+
+        self.assertNotIn("/api/videos/agent-transformer/BV1/exports/mixed.md", seen)
+
     async def test_export_series_writes_large_markdown_to_mcp_resource(self) -> None:
         large_markdown = "# One\n\n" + ("0123456789" * 700)
 

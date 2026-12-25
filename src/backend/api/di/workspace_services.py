@@ -25,6 +25,7 @@ from backend.video_summary.library.usecases import (
     DeleteVideoNote,
     DeleteVideoSource,
     ExportSeriesArchive,
+    RenderSeriesExportMarkdown,
     GenerateSeriesMindmapFromLibrary,
     GenerateSeriesSummaryFromLibrary,
     GenerateVideoAiSummary,
@@ -94,6 +95,7 @@ class WorkspaceServices:
     rename_series: RenameSeries
     rename_video: RenameVideo
     export_series_archive: ExportSeriesArchive
+    render_series_export_markdown: RenderSeriesExportMarkdown
     import_media_series: ImportMediaSeries
     import_playground_media: ImportPlaygroundMedia
     import_series_media: ImportSeriesMedia

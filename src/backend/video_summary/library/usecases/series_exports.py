@@ -13,15 +13,20 @@ from backend.video_summary.library.export_filenames import (
     video_media_stem,
     video_title_stem,
 )
+from backend.video_summary.generation.renderers import render_markdown
 from backend.video_summary.library.markdown_exports import (
     render_knowledge_cards_markdown,
     render_mixed_overview_markdown,
+    render_notes_markdown,
+    render_transcript_markdown,
 )
 from backend.video_summary.library.models import (
     KnowledgeCardDTO,
     LibrarySeriesDTO,
     LibraryVideoCardDTO,
     VideoKnowledgeCardsDTO,
+    VideoNotesDTO,
+    VideoSummaryDTO,
     VideoTranscriptDTO,
 )
 from backend.video_summary.library.ports import VideoLibraryReader
@@ -274,6 +279,146 @@ class ExportSeriesArchive:
         if mindmap is None:
             return None
         return _render_mindmap_markdown(mindmap.mindmap).strip() + "\n"
+
+
+SERIES_EXPORT_MARKDOWN_KINDS = {"summary", "transcript", "mixed", "knowledge-cards", "notes"}
+
+
+@dataclass(frozen=True)
+class SeriesExportMarkdownItem:
+    """单个视频的导出 Markdown，或与逐视频端点一致的缺失说明。"""
+
+    video_id: str
+    title: str
+    status: str
+    markdown: str | None = None
+    error: str | None = None
+
+
+class RenderSeriesExportMarkdown:
+    """按系列批量读取并渲染每视频导出 Markdown，供 MCP 系列导出一次取回。
+
+    每个视频的渲染结果与逐视频导出端点一致：summary 用 render_markdown，
+    transcript 用 render_transcript_markdown，mixed 用
+    render_mixed_overview_markdown，knowledge-cards 与 notes 用对应渲染器；
+    缺失时的 error 文案也与逐视频端点的 404 detail 相同。读取优先走
+    get_series_summary_contexts / get_series_summary_transcript /
+    get_series_video_knowledge_cards / get_series_notes 的系列级批量查询，
+    缺少批量能力时退回逐视频读取。
+    """
+
+    def __init__(self, workspace: VideoLibraryReader) -> None:
+        self._workspace = workspace
+
+    def run(
+        self,
+        series_id: str,
+        export_kind: str,
+        video_ids: list[str] | None = None,
+    ) -> list[SeriesExportMarkdownItem]:
+        if export_kind not in SERIES_EXPORT_MARKDOWN_KINDS:
+            raise ValueError(f"unsupported markdown export kind '{export_kind}'")
+        series = self._workspace.get_series(series_id)
+        if series is None:
+            raise LookupError(f"series not found '{series_id}'")
+        videos = _select_videos(series, set(video_ids or []))
+        selected = [video.id for video in videos]
+        if export_kind == "summary":
+            contexts = self._summary_contexts(series.id, selected)
+            return [self._summary_item(series.id, video, contexts.get(video.id)) for video in videos]
+        if export_kind in {"transcript", "mixed"}:
+            pairs = self._summary_transcript(series.id, selected)
+            return [self._mixed_item(series.id, video, export_kind, pairs.get(video.id)) for video in videos]
+        if export_kind == "knowledge-cards":
+            cards = self._knowledge_cards(series.id, selected)
+            return [self._cards_item(series.id, video, cards.get(video.id)) for video in videos]
+        notes = self._notes(series.id, selected)
+        return [self._notes_item(series.id, video, notes.get(video.id)) for video in videos]
+
+    def _summary_contexts(self, series_id: str, video_ids: list[str]) -> Mapping[str, VideoSummaryDTO | None]:
+        reader = getattr(self._workspace, "get_series_summary_contexts", None)
+        if callable(reader):
+            contexts = reader(series_id)
+            if isinstance(contexts, Mapping):
+                return contexts
+        return {
+            video_id: self._workspace.get_video_summary_context(series_id, video_id)
+            for video_id in video_ids
+        }
+
+    def _summary_transcript(self, series_id: str, video_ids: list[str]) -> Mapping[str, dict[str, object]]:
+        reader = getattr(self._workspace, "get_series_summary_transcript", None)
+        if callable(reader):
+            batch = reader(series_id, video_ids=video_ids)
+            if isinstance(batch, Mapping):
+                return batch
+        return {
+            video_id: {
+                "summary": self._workspace.get_video_summary_context(series_id, video_id),
+                "transcript": self._workspace.get_video_transcript(series_id, video_id),
+            }
+            for video_id in video_ids
+        }
+
+    def _knowledge_cards(self, series_id: str, video_ids: list[str]) -> Mapping[str, VideoKnowledgeCardsDTO | None]:
+        reader = getattr(self._workspace, "get_series_video_knowledge_cards", None)
+        if callable(reader):
+            cards = reader(series_id, video_ids=video_ids)
+            if isinstance(cards, Mapping):
+                return cards
+        return {
+            video_id: self._workspace.get_video_knowledge_cards(series_id, video_id)
+            for video_id in video_ids
+        }
+
+    def _notes(self, series_id: str, video_ids: list[str]) -> Mapping[str, VideoNotesDTO | None]:
+        reader = getattr(self._workspace, "get_series_notes", None)
+        if callable(reader):
+            entries = reader(series_id)
+            if isinstance(entries, list):
+                return {entry.video_id: entry for entry in entries}
+        return {
+            video_id: self._workspace.get_video_notes(series_id, video_id)
+            for video_id in video_ids
+        }
+
+    @staticmethod
+    def _exported(video: LibraryVideoCardDTO, markdown: str) -> SeriesExportMarkdownItem:
+        return SeriesExportMarkdownItem(video_id=video.id, title=video.title, status="exported", markdown=markdown)
+
+    @staticmethod
+    def _missing(video: LibraryVideoCardDTO, detail: str) -> SeriesExportMarkdownItem:
+        return SeriesExportMarkdownItem(video_id=video.id, title=video.title, status="missing", error=detail)
+
+    def _summary_item(self, series_id: str, video: LibraryVideoCardDTO, summary: VideoSummaryDTO | None) -> SeriesExportMarkdownItem:
+        if summary is None:
+            return self._missing(video, f"summary not found for video '{series_id}/{video.id}'")
+        return self._exported(video, render_markdown(summary.summary))
+
+    def _mixed_item(self, series_id: str, video: LibraryVideoCardDTO, export_kind: str,
+                    pair: dict[str, object] | None) -> SeriesExportMarkdownItem:
+        transcript = pair.get("transcript") if pair is not None else None
+        if export_kind == "transcript":
+            # transcript.md 只要求转写存在，没有总结也能导出。
+            if transcript is None:
+                return self._missing(video, f"transcript not found for video '{series_id}/{video.id}'")
+            return self._exported(video, render_transcript_markdown(_transcript_payload(transcript)))
+        summary = pair.get("summary") if pair is not None else None
+        if summary is None:
+            return self._missing(video, f"summary not found for video '{series_id}/{video.id}'")
+        if transcript is None:
+            return self._missing(video, f"transcript not found for video '{series_id}/{video.id}'")
+        return self._exported(video, render_mixed_overview_markdown(summary.summary, _transcript_payload(transcript)))
+
+    def _cards_item(self, series_id: str, video: LibraryVideoCardDTO, cards: VideoKnowledgeCardsDTO | None) -> SeriesExportMarkdownItem:
+        if cards is None or not cards.cards:
+            return self._missing(video, f"knowledge cards not found for video '{series_id}/{video.id}'")
+        return self._exported(video, render_knowledge_cards_markdown(_knowledge_cards_payload(cards)))
+
+    def _notes_item(self, series_id: str, video: LibraryVideoCardDTO, notes: VideoNotesDTO | None) -> SeriesExportMarkdownItem:
+        if notes is None or not notes.notes:
+            return self._missing(video, f"notes not found for video '{series_id}/{video.id}'")
+        return self._exported(video, render_notes_markdown(notes.title, {"notes": [note.__dict__ for note in notes.notes]}))
 
 
 def _select_videos(series: LibrarySeriesDTO, selected_ids: set[str]) -> list[LibraryVideoCardDTO]:

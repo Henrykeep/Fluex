@@ -1593,6 +1593,40 @@ def export_series_archive(
     return _zip_response(archive.content, archive.filename)
 
 
+@router.get("/api/series/{series_id}/exports/{export_kind}/markdown")
+def get_series_export_markdown_batch(
+    series_id: str,
+    export_kind: str,
+    container: WorkspaceServicesDep,
+    video_ids: str = "",
+) -> dict[str, object]:
+    """GET /api/series/{series_id}/exports/{kind}/markdown — 一次取回系列内每视频的导出 Markdown。
+
+    MCP 系列导出原先逐视频请求 exports/{kind}.md，请求与制品查询数随视频数线性增长。
+    这里用系列级批量读取按同一模板渲染；缺制品的视频带与逐视频端点相同的 404 文案返回
+    missing 项，video_ids 为逗号分隔的可见视频过滤，未知 id 忽略。
+    """
+    selected_video_ids = list(dict.fromkeys(item.strip() for item in video_ids.split(",") if item.strip()))
+    try:
+        items = container.render_series_export_markdown.run(series_id, export_kind, selected_video_ids or None)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return {
+        "items": [
+            {
+                "video_id": item.video_id,
+                "title": item.title,
+                "status": item.status,
+                **({"markdown": item.markdown} if item.markdown is not None else {}),
+                **({"error": item.error} if item.error is not None else {}),
+            }
+            for item in items
+        ]
+    }
+
+
 @router.delete("/api/series/{series_id}")
 def delete_series(series_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
     """DELETE /api/series/{series_id} — 删除整个系列及其全部制品。
