@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+import unittest.mock
 import json
 import tempfile
 from pathlib import Path
@@ -8,7 +9,8 @@ from typing import Any
 
 import httpx
 
-from backend.mcp.video_series_client import VideoSeriesBackendClient, _overall_status
+from backend.mcp import video_series_client as video_series_client_module
+from backend.mcp.video_series_client import BackendApiError, VideoSeriesBackendClient, _overall_status
 
 
 class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
@@ -503,6 +505,64 @@ class VideoSeriesBackendClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/api/videos/agent-1/BV2/generate/status", seen)
         self.assertNotIn("/api/videos/agent-1/BV1/generate/status", seen)
         self.assertEqual(result["videos"][1]["generation"]["status"], "running")
+
+    async def test_get_series_status_splits_large_batch_queries_into_chunks(self) -> None:
+        seen_queries: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": False},
+                               {"id": "BV2", "title": "Two", "processed": False},
+                               {"id": "BV3", "title": "Three", "processed": False}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"task_id": "series/agent-1", "snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                query = request.url.query.decode("ascii")
+                seen_queries.append(query)
+                requested = [value for key, value in request.url.params.multi_items() if key == "video_ids"]
+                return httpx.Response(200, json={"items": [
+                    {"video_id": video_id, "task_id": f"agent-1/{video_id}", "snapshot": {"status": "idle"}}
+                    for video_id in requested
+                ]})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+        with unittest.mock.patch.object(video_series_client_module, "STATUS_VIDEO_BATCH_SIZE", 2):
+            result = await client.get_series_status("agent-1")
+
+        # 100 个 ULID 级 ID 的单个 GET query 可能超过服务器请求行上限，按块发送；
+        # 小批量仍是一次请求，条目覆盖全部视频。
+        self.assertEqual(len(seen_queries), 2)
+        self.assertIn("video_ids=BV1", seen_queries[0])
+        self.assertIn("video_ids=BV2", seen_queries[0])
+        self.assertNotIn("video_ids=BV3", seen_queries[0])
+        self.assertIn("video_ids=BV3", seen_queries[1])
+        self.assertEqual([item["generation"]["status"] for item in result["videos"]], ["idle", "idle", "idle"])
+
+    async def test_get_series_status_propagates_non_404_batch_errors(self) -> None:
+        seen_paths: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen_paths.append(request.url.path)
+            if request.url.path == "/api/videos":
+                return httpx.Response(200, json={"series": [{
+                    "id": "agent-1", "title": "Series",
+                    "videos": [{"id": "BV1", "title": "One", "processed": False}],
+                }]})
+            if request.url.path == "/api/series/agent-1/generate/status":
+                return httpx.Response(200, json={"task_id": "series/agent-1", "snapshot": {"status": "idle"}})
+            if request.url.path == "/api/series/agent-1/generate/video-statuses":
+                return httpx.Response(500, json={"detail": "boom"})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        client = VideoSeriesBackendClient(transport=httpx.MockTransport(handler))
+        with self.assertRaises(BackendApiError):
+            await client.get_series_status("agent-1")
+
+        self.assertNotIn("/api/videos/agent-1/BV1/generate/status", seen_paths)
 
 
 class VideoSeriesStatusAggregationTests(unittest.TestCase):

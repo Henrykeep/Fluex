@@ -17,6 +17,8 @@ PROCESS_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXPORT_INLINE_LIMIT_CHARS = 3000
 EXPORT_PREVIEW_CHARS = 2000
 EXPORT_RESOURCE_SCHEME = "vsummary://exports"
+# 批量状态查询的 video_ids 走 GET query，按块发送避免超过服务器请求行长度上限。
+STATUS_VIDEO_BATCH_SIZE = 100
 
 
 class BackendApiError(RuntimeError):
@@ -321,22 +323,25 @@ class VideoSeriesBackendClient:
         }
 
     async def _video_generation_statuses(self, series_id: str, videos: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """一次批量取回各视频的生成状态包；后端无批量端点或缺少条目时逐视频回退。"""
+        """按块批量取回各视频的生成状态包；后端无批量端点或缺少条目时逐视频回退。"""
         statuses: dict[str, dict[str, Any]] = {}
         pending = [str(video.get("id", "")) for video in videos]
-        if pending:
+        for start in range(0, len(pending), STATUS_VIDEO_BATCH_SIZE):
+            chunk = pending[start:start + STATUS_VIDEO_BATCH_SIZE]
             try:
                 payload = await self._request_json(
                     "GET",
                     f"/api/series/{self._path_segment(series_id)}/generate/video-statuses",
-                    params={"video_ids": pending},
+                    params={"video_ids": chunk},
                 )
             except BackendApiError as error:
                 if error.status_code != 404:
                     raise
-            else:
-                statuses = {str(item.get("video_id", "")): item for item in payload.get("items", [])}
-            pending = [video_id for video_id in pending if video_id not in statuses]
+                # 批量端点不可用时，剩余视频全部走逐视频回退。
+                break
+            for item in payload.get("items", []):
+                statuses[str(item.get("video_id", ""))] = item
+        pending = [video_id for video_id in pending if video_id not in statuses]
         for video_id in pending:
             statuses[video_id] = await self._request_json(
                 "GET",
